@@ -50,6 +50,8 @@ def deliver(screen: Screen, callback: Callable[..., None], *args) -> None:
         app = screen.app
     except RuntimeError:  # NoActiveAppError: the screen is gone already
         return
+    if not app.is_running:  # quitting: nothing left to show it on
+        return
 
     def call() -> None:
         if screen in app.screen_stack:  # leaving pops it at once; its widgets go later
@@ -59,7 +61,10 @@ def deliver(screen: Screen, callback: Callable[..., None], *args) -> None:
 
 
 def wait_for(app: App, screen: ModalScreen):
-    """From a worker thread: shows screen and waits for what it is dismissed with."""
+    """From a worker thread: shows screen and waits for what it is dismissed
+    with. None if the app closes first: Ctrl+Q is refused during a run, but a
+    test that fails with the dialog open closes it too, and the thread must
+    not wait for ever then."""
     answered = threading.Event()
     answer: list = []
 
@@ -67,8 +72,12 @@ def wait_for(app: App, screen: ModalScreen):
         answer.append(value)
         answered.set()
 
+    if not app.is_running:
+        return None
     app.call_from_thread(app.push_screen, screen, done)
-    answered.wait()
+    while not answered.wait(0.2):
+        if not app.is_running:
+            return None
     return answer[0]
 
 
@@ -82,7 +91,8 @@ def reporter(app: App, sink: Callable[[str], None], width: int = 160) -> Reporte
     (as ANSI text, markup rendered), questions to a modal."""
 
     def on_line(line: str) -> None:
-        app.call_from_thread(sink, line)
+        if app.is_running:  # after the app closed, a run's last lines have nowhere to go
+            app.call_from_thread(sink, line)
 
     console = Console(file=LineWriter(on_line), width=width, force_terminal=True, color_system="truecolor", highlight=False)
     def confirm(question: str) -> bool:

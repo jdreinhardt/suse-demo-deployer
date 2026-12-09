@@ -29,6 +29,16 @@ class DemoApp(App):
         else:  # the wizard alone: leaving it leaves the app
             self.push_screen(Wizard(self.envs, self.env_name, self.new_name), self._wizard_alone)
 
+    async def action_quit(self) -> None:
+        """Ctrl+Q, refused during a run as Back is: the window would close
+        while the run went on unseen, tofu with it, until it ended."""
+        for screen in self.screen_stack:
+            if isinstance(screen, EnvironmentScreen) and screen.running:
+                asking = self.screen is not screen  # a dialog over it: the run's question
+                self.notify(f"{screen.running} is running; " + ("answer its question first" if asking else "Stop it first"), severity="warning")
+                return
+        self.exit()
+
     def _wizard_alone(self, written: Path | None) -> None:
         self.written = written
         self.exit(written)

@@ -310,3 +310,53 @@ async def test_leaving_before_the_read_finishes_drops_it(project, monkeypatch):
         await until(pilot, lambda: isinstance(app.screen, Home) and handed.is_set())
         await pilot.pause()
     assert shown == [] and problems == []
+
+
+async def test_quit_is_refused_while_a_run_asks(project):
+    """Ctrl+Q while down asks Destroy? leaves the question up; answered, quit works."""
+    project.env()
+    project.trusted_up()
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await start(pilot, "down")
+        await until(pilot, lambda: isinstance(app.screen, Confirm) and app.screen.is_mounted)
+        await pilot.press("ctrl+q")
+        await pilot.pause()
+        assert app.is_running and isinstance(app.screen, Confirm)
+        app.screen.query_one("#no", Button).press()
+        await until(pilot, lambda: screen.running is None)
+        await pilot.press("ctrl+q")
+        await until(pilot, lambda: not app.is_running)
+    assert project.states()["toy-net.vpc"] == "done"  # nothing destroyed
+
+
+async def test_a_question_left_open_ends_with_the_app(project, monkeypatch):
+    """A test that fails with a dialog open closes the app around a run still
+    waiting for its answer: the wait ends as a no, rather than for ever."""
+    import threading
+
+    from suse_demo.tui import bridge
+
+    project.env()
+    project.trusted_up()
+    returned = threading.Event()
+    wait_for = bridge.wait_for
+
+    def watched(*args):
+        try:
+            return wait_for(*args)
+        finally:
+            returned.set()
+
+    monkeypatch.setattr(bridge, "wait_for", watched)
+    app = dashboard()
+
+    async def leave_the_question_open() -> None:
+        async with app.run_test(size=(160, 50)) as pilot:
+            await start(pilot, "down")
+            await until(pilot, lambda: isinstance(app.screen, Confirm) and app.screen.is_mounted)
+            app.exit()
+
+    await asyncio.wait_for(leave_the_question_open(), 30)
+    assert await asyncio.to_thread(returned.wait, 10)
+    assert project.states()["toy-net.vpc"] == "done"  # the no destroyed nothing
