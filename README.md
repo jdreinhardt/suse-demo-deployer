@@ -75,10 +75,10 @@ Install the tool from git. The bundled components ship inside the package, so
 it runs from any folder:
 
 ```bash
-uv tool install git+https://github.com/<owner>/suse-demo-deployer
+uv tool install git+https://github.com/jdreinhardt/suse-demo-deployer
 ```
 
-`pipx install git+https://github.com/<owner>/suse-demo-deployer` does the
+`pipx install git+https://github.com/jdreinhardt/suse-demo-deployer` does the
 same, as does `uv tool install .` in a checkout. Then work from a folder
 holding an `envs/` directory (copy [envs/example.yaml](envs/example.yaml)
 into it); `.build/` is created beside it, and `suse-demo new` writes a new
