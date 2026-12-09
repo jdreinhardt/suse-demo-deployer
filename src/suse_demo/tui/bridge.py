@@ -13,7 +13,7 @@ from collections.abc import Callable
 
 from rich.console import Console
 from textual.app import App
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 
 from ..operations import Reporter
 from .modals import Confirm
@@ -40,6 +40,22 @@ class LineWriter(io.TextIOBase):
         if self.pending:
             self.sink(self.pending)
             self.pending = ""
+
+
+def deliver(screen: Screen, callback: Callable[..., None], *args) -> None:
+    """From a worker thread: calls callback(*args) on the app's thread while
+    screen is still open. A read can finish after its screen was left (Escape
+    while AWS is slow); its widgets are going or gone then, so it is dropped."""
+    try:
+        app = screen.app
+    except RuntimeError:  # NoActiveAppError: the screen is gone already
+        return
+
+    def call() -> None:
+        if screen in app.screen_stack:  # leaving pops it at once; its widgets go later
+            callback(*args)
+
+    app.call_from_thread(call)
 
 
 def wait_for(app: App, screen: ModalScreen):

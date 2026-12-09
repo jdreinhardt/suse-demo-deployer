@@ -37,6 +37,7 @@ from ..envfile import EnvFile
 from ..errors import DemoError, ValidationError
 from ..model import Component, load_catalog, load_component, load_environment
 from ..operations import ICONS
+from . import bridge
 from .fields import Form, KeyValues
 
 HEADER = "An environment: everything one deployment needs, in one file.\nWritten by 'suse-demo new'; edit it here or with 'suse-demo edit'.\n\n  suse-demo validate -e {name}\n  suse-demo up -e {name}"
@@ -303,12 +304,12 @@ class Wizard(Screen[Path | None]):
             definition = fetch_external(source, sha256, base_dir)
         except DemoError as exc:
             message = "; ".join(exc.problems) if isinstance(exc, ValidationError) else str(exc)
-            self.app.call_from_thread(self._external_done, None, source, sha256, re.sub(r"components\.new(\.source)?:\s*", "", message))
+            bridge.deliver(self, self._external_done, None, source, sha256, re.sub(r"components\.new(\.source)?:\s*", "", message))
             return
         except Exception as exc:  # noqa: BLE001 - a fetch that breaks is said, not raised
-            self.app.call_from_thread(self._external_done, None, source, sha256, f"{type(exc).__name__}: {exc}")
+            bridge.deliver(self, self._external_done, None, source, sha256, f"{type(exc).__name__}: {exc}")
             return
-        self.app.call_from_thread(self._external_done, definition, source, sha256, "")
+        bridge.deliver(self, self._external_done, definition, source, sha256, "")
 
     def _external_done(self, definition: Component | None, source: str, sha256: str | None, problem: str) -> None:
         self.query_one("#ext-add", Button).disabled = False
@@ -342,17 +343,17 @@ class Wizard(Screen[Path | None]):
     @work(thread=True, group="lookup")
     def lookup_profiles(self) -> None:
         found = lookups.profiles()
-        self.app.call_from_thread(self._suggest, "profile", found, "profiles")
+        bridge.deliver(self, self._suggest, "profile", found, "profiles")
 
     @work(thread=True, exclusive=True, group="lookup-region")
     def lookup_region_things(self, profile: str | None, region: str) -> None:
         found = lookups.regions(profile)
-        self.app.call_from_thread(self._suggest, "region", found, "regions")
+        bridge.deliver(self, self._suggest, "region", found, "regions")
         pairs = lookups.key_pairs(profile, region) if region else None
         self.key_paths = {name: path for name, path in pairs or []}
-        self.app.call_from_thread(self._suggest, "keypair", [n for n, _ in pairs] if pairs is not None else None, f"key pairs in {region}")
+        bridge.deliver(self, self._suggest, "keypair", [n for n, _ in pairs] if pairs is not None else None, f"key pairs in {region}")
         buckets = lookups.state_buckets(profile)
-        self.app.call_from_thread(self._suggest, "bucket", buckets, "state buckets")
+        bridge.deliver(self, self._suggest, "bucket", buckets, "state buckets")
 
     def _suggest(self, field: str, found: list[str] | None, what: str) -> None:
         self.query_one(f"#{field}", Input).suggester = SuggestFromList(found or [], case_sensitive=False)
@@ -361,7 +362,7 @@ class Wizard(Screen[Path | None]):
     @work(thread=True, group="lookup")
     def lookup_ip(self) -> None:
         address = lookups.public_ip()
-        self.app.call_from_thread(self._add_ip, address)
+        bridge.deliver(self, self._add_ip, address)
 
     def _add_ip(self, address: str | None) -> None:
         if not address:
@@ -794,7 +795,7 @@ class Wizard(Screen[Path | None]):
             result = "[green]✔ schema, references and stage graph check out.[/green] [dim]Check with AWS for the rest of what 'suse-demo validate' checks.[/dim]"
         except DemoError as exc:
             result = self._problems(exc)
-        self.app.call_from_thread(self.query_one("#review-check", Static).update, result)
+        bridge.deliver(self, self.query_one("#review-check", Static).update, result)
 
     def action_check_aws(self) -> None:
         if self.steps[self.step] != "review" or not self.preview:
@@ -824,7 +825,7 @@ class Wizard(Screen[Path | None]):
             result = self._problems(exc)
         except Exception as exc:  # noqa: BLE001 - a check that breaks is said, not raised
             result = f"[red]✖ the AWS check failed: {escape(type(exc).__name__)}: {escape(str(exc))}[/red]"
-        self.app.call_from_thread(self._show_aws, result)
+        bridge.deliver(self, self._show_aws, result)
 
     def _show_aws(self, result: str) -> None:
         self.query_one("#review-aws", Static).update(result)

@@ -19,6 +19,7 @@ from textual.screen import Screen
 from textual.widgets import Button, DataTable, Footer, Header, Static
 
 from .. import operations
+from . import bridge
 
 # Buttons that act on the highlighted environment, so need one that loads.
 ON_ENV = ("open", "edit", "validate", "up", "down", "sweep")
@@ -77,7 +78,7 @@ class Home(Screen):
     @work(thread=True, exclusive=True, group="home")
     def load_rows(self) -> None:
         rows = operations.env_rows(self.envs, Console(file=io.StringIO()))
-        self.app.call_from_thread(self.show_rows, rows)
+        bridge.deliver(self, self.show_rows, rows)
 
     def show_rows(self, rows: list[operations.EnvRow]) -> None:
         table = self.query_one(DataTable)

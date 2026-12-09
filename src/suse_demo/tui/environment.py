@@ -114,7 +114,7 @@ class EnvironmentScreen(Screen):
             try:
                 env = load_environment(self.path, check=False)
             except Exception as exc:  # noqa: BLE001 - a file that does not load: shown, not raised
-                self.app.call_from_thread(self.show_problem, str(exc) if isinstance(exc, DemoError) else f"{type(exc).__name__}: {exc}")
+                bridge.deliver(self, self.show_problem, str(exc) if isinstance(exc, DemoError) else f"{type(exc).__name__}: {exc}")
                 return
             reachable = False
             notes.append(f"AWS could not be reached ({type(first).__name__}).")
@@ -154,7 +154,7 @@ class EnvironmentScreen(Screen):
         try:
             rows = operations.stage_rows(env, status or {})
         except Exception as exc:  # noqa: BLE001 - a stage graph that does not build: shown, not raised
-            self.app.call_from_thread(self.show_problem, f"{type(exc).__name__}: {exc}")
+            bridge.deliver(self, self.show_problem, f"{type(exc).__name__}: {exc}")
             return
         if status is None and env.backend == "s3":
             for row in rows:
@@ -165,7 +165,7 @@ class EnvironmentScreen(Screen):
             alive = run_alive(lock) if lock else None
             died = any(row.state == "running" for row in rows) and (lock is None or alive is False)
             advice = operations.lock_advice(lock, alive, died)
-        self.app.call_from_thread(self.show, env, rows, outputs, notes, advice)
+        bridge.deliver(self, self.show, env, rows, outputs, notes, advice)
 
     def show_problem(self, message: str) -> None:
         self.query_one("#env-summary", Static).update(f"[red]{escape(message)}[/red]")
@@ -282,7 +282,7 @@ class EnvironmentScreen(Screen):
         table.update_cell(stage_id, columns["note"], ((entry or {}).get("error") or "")[:80])
 
     def _hook(self):
-        return lambda stage_id, entry: self.app.call_from_thread(self.stage_changed, stage_id, entry)
+        return lambda stage_id, entry: bridge.deliver(self, self.stage_changed, stage_id, entry)
 
     def action_validate(self) -> None:
         if self._start("validate"):
@@ -296,7 +296,7 @@ class EnvironmentScreen(Screen):
         except Exception as exc:  # noqa: BLE001 - AWS errors too: shown in the log, the app stays up
             self._report(exc)
             return
-        self.app.call_from_thread(self._finished, "Valid." if ok else "Problems found; see the Log tab.", "information" if ok else "error")
+        bridge.deliver(self, self._finished, "Valid." if ok else "Problems found; see the Log tab.", "information" if ok else "error")
 
     def action_up(self) -> None:
         if self._start("up"):
@@ -311,17 +311,17 @@ class EnvironmentScreen(Screen):
         try:
             ok, env = operations.up(r, self.env_name, skip_checks=skip_checks, on_status=self._hook())
         except KeyboardInterrupt:
-            self.app.call_from_thread(self._finished, "Stopped. Up again resumes where it stopped.", "warning")
+            bridge.deliver(self, self._finished, "Stopped. Up again resumes where it stopped.", "warning")
             return
         except Exception as exc:  # noqa: BLE001 - shown in the log, the app stays up
             self._report(exc)
             return
         if ok:
-            self.app.call_from_thread(self._finished, f"{env.name} is up. See the Outputs tab.")
+            bridge.deliver(self, self._finished, f"{env.name} is up. See the Outputs tab.")
         elif proc.CANCEL.is_set():
-            self.app.call_from_thread(self._finished, "Stopped. Up again resumes where it stopped.", "warning")
+            bridge.deliver(self, self._finished, "Stopped. Up again resumes where it stopped.", "warning")
         else:
-            self.app.call_from_thread(self._finished, "Failed. Fix the problem and run up again to resume.", "error")
+            bridge.deliver(self, self._finished, "Failed. Fix the problem and run up again to resume.", "error")
 
     def action_down(self) -> None:
         if not self.running and self.query_one("#down", Button).disabled:
@@ -340,13 +340,13 @@ class EnvironmentScreen(Screen):
             self._report(exc)
             return
         if result is None:
-            self.app.call_from_thread(self._finished, "Down cancelled; nothing was touched.")
+            bridge.deliver(self, self._finished, "Down cancelled; nothing was touched.")
             return
         ok, names, env = result
         if ok:
-            self.app.call_from_thread(self._finished, f"Down: {', '.join(names)}. 'suse-demo sweep -e {env.name}' lists anything still tagged.")
+            bridge.deliver(self, self._finished, f"Down: {', '.join(names)}. 'suse-demo sweep -e {env.name}' lists anything still tagged.")
         else:
-            self.app.call_from_thread(self._finished, "Down did not finish; see the Log tab, then run down again.", "error")
+            bridge.deliver(self, self._finished, "Down did not finish; see the Log tab, then run down again.", "error")
 
     def action_sweep(self) -> None:
         if self._start("sweep"):
@@ -367,7 +367,7 @@ class EnvironmentScreen(Screen):
             "deleted": ("Swept: everything tagged for it is deleted.", "information"),
             "partly": ("Some could not be deleted; see the Log tab.", "error"),
         }.get(result, ("Done.", "information"))
-        self.app.call_from_thread(self._finished, message, severity)
+        bridge.deliver(self, self._finished, message, severity)
 
     def action_stop(self) -> None:
         if self.running in ("up", "down") and not proc.CANCEL.is_set():
@@ -410,7 +410,7 @@ class EnvironmentScreen(Screen):
             return False
         for config in trust.untrusted(env):
             if not bridge.wait_for(self.app, TrustReview(config.name, trust.summary(config))):
-                self.app.call_from_thread(self._finished, f"Not started: {config.name} is not trusted.", "warning")
+                bridge.deliver(self, self._finished, f"Not started: {config.name} is not trusted.", "warning")
                 return False
             trust.approve(config)
         return True
@@ -421,5 +421,5 @@ class EnvironmentScreen(Screen):
         else:
             lines = [f"Error: {exc}" if isinstance(exc, DemoError) else f"{type(exc).__name__}: {exc}"]
         for line in lines:
-            self.app.call_from_thread(self.write, line)
-        self.app.call_from_thread(self._finished, lines[0], "error")
+            bridge.deliver(self, self.write, line)
+        bridge.deliver(self, self._finished, lines[0], "error")

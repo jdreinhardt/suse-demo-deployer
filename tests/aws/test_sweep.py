@@ -321,7 +321,7 @@ async def test_the_tui_lists_then_deletes_after_asking(env_file):
             screen = app.screen
             await until(pilot, lambda: screen.env is not None)
             screen.query_one("#sweep", Button).press()
-            await until(pilot, lambda: isinstance(app.screen, Confirm))
+            await until(pilot, lambda: isinstance(app.screen, Confirm) and app.screen.is_mounted)
             assert app.screen.query_one("#yes", Button).label.plain == "Delete"
             assert "Delete these 10 resources" in app.screen.question
             app.screen.query_one(f"#{answer}", Button).press()

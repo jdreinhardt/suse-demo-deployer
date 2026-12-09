@@ -138,14 +138,14 @@ async def test_down_asks_first_and_cancelling_touches_nothing(project):
     app = dashboard()
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await start(pilot, "down")
-        await until(pilot, lambda: isinstance(app.screen, Confirm))
+        await until(pilot, lambda: isinstance(app.screen, Confirm) and app.screen.is_mounted)
         assert "Destroy toy-app, toy-net in t1 (us-east-2)?" in app.screen.question
         app.screen.query_one("#no", Button).press()
         await until(pilot, lambda: screen.running is None)
         assert project.states()["toy-net.vpc"] == "done"
 
         screen.query_one("#down", Button).press()
-        await until(pilot, lambda: isinstance(app.screen, Confirm))
+        await until(pilot, lambda: isinstance(app.screen, Confirm) and app.screen.is_mounted)
         app.screen.query_one("#yes", Button).press()
         await until(pilot, lambda: screen.running is None)
         await app.workers.wait_for_complete()
@@ -159,7 +159,7 @@ async def test_an_untrusted_component_is_reviewed_before_up(project):
     app = dashboard()
     async with app.run_test(size=(160, 50)) as pilot:
         screen = await start(pilot, "up")
-        await until(pilot, lambda: isinstance(app.screen, TrustReview))
+        await until(pilot, lambda: isinstance(app.screen, TrustReview) and app.screen.is_mounted)
         assert app.screen.name_ in ("toy-net", "toy-app")
         app.screen.query_one("#no", Button).press()
         await until(pilot, lambda: screen.running is None)
@@ -257,18 +257,56 @@ async def test_home_shows_each_environment_s_status_and_starts_up(project, monke
         await until(pilot, lambda: isinstance(app.screen, Home) and str(table.get_row_at(0)[1]) == "up")
 
 
-async def test_down_waits_for_something_deployed_and_back_leaves(project):
+async def test_leaving_before_the_read_finishes_drops_it(project, monkeypatch):
+    """Escape while the environment screen still reads (AWS can be slow): the
+    late result is dropped, not drawn on a screen whose widgets are going."""
+    import threading
+
+    from suse_demo.tui import bridge, environment
+    from suse_demo.tui.home import Home
+
     project.env()
-    project.demo("trust", "-e", "t1", "-y")
-    app = dashboard()
+    release, handing, handed = threading.Event(), threading.Event(), threading.Event()
+    shown: list[EnvironmentScreen] = []
+    problems: list[BaseException] = []
+    load, deliver, back, show = environment.load_environment, bridge.deliver, EnvironmentScreen.action_back, EnvironmentScreen.show
+
+    def slow_load(*args, **kwargs):
+        release.wait(30)
+        return load(*args, **kwargs)
+
+    def watched_deliver(screen, callback, *args):
+        if not isinstance(screen, EnvironmentScreen):
+            return deliver(screen, callback, *args)
+        handing.set()
+        try:
+            deliver(screen, callback, *args)
+        except BaseException as exc:
+            problems.append(exc)
+            raise
+        finally:
+            handed.set()
+
+    def back_as_the_read_ends(self):
+        back(self)  # off the screen stack at once; its widgets go a moment later
+        release.set()
+        handing.wait(30)  # the read hands its result over in that moment
+
+    def watched_show(self, *args, **kwargs):
+        shown.append(self)
+        show(self, *args, **kwargs)
+
+    monkeypatch.setattr(environment, "load_environment", slow_load)
+    monkeypatch.setattr(bridge, "deliver", watched_deliver)
+    monkeypatch.setattr(EnvironmentScreen, "action_back", back_as_the_read_ends)
+    monkeypatch.setattr(EnvironmentScreen, "show", watched_show)
+    app = DemoApp(start="home", envs=Path("envs"))
     async with app.run_test(size=(160, 50)) as pilot:
-        screen = app.screen
-        await until(pilot, lambda: screen.env is not None)
-        assert screen.query_one("#down", Button).disabled  # nothing is up
-        screen.action_down()
-        assert screen.running is None
-        await start(pilot, "up")
-        await until(pilot, lambda: screen.running is None and not screen.query_one("#down", Button).disabled)
-        screen.query_one("#back", Button).press()
+        home = app.screen
+        await until(pilot, lambda: home.rows)
+        home.query_one("#open", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, EnvironmentScreen) and app.screen.is_mounted)
+        await pilot.press("escape")
+        await until(pilot, lambda: isinstance(app.screen, Home) and handed.is_set())
         await pilot.pause()
-    assert not app.is_running  # back from the only screen leaves
+    assert shown == [] and problems == []
