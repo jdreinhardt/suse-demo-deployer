@@ -247,10 +247,12 @@ async def test_home_shows_each_environment_s_status_and_starts_up(project, monke
         assert "toy-net" in detail and "● vpc" in detail and "● prepare" in detail
 
         home.query_one("#up", Button).press()
-        await until(pilot, lambda: isinstance(app.screen, EnvironmentScreen) and app.screen.running == "up")
+        # The toy run can start and finish between two looks under load, so
+        # wait for its end on the environment screen, not to catch it running.
+        await until(pilot, lambda: isinstance(app.screen, EnvironmentScreen) and "t1 is up" in log(app.screen))
         screen = app.screen
         await until(pilot, lambda: screen.running is None)
-        assert "t1 is up" in log(screen)
+        assert "▶ toy-app.prepare" in log(screen)  # it ran here, not on the home screen
         await pilot.press("escape")
         await until(pilot, lambda: isinstance(app.screen, Home) and str(table.get_row_at(0)[1]) == "up")
 
