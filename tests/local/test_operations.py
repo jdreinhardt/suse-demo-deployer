@@ -80,3 +80,66 @@ def test_the_list_falls_back_to_the_cached_progress_without_aws(project):
     (project.build() / "status.json").write_text('{"stages": {"toy-net.vpc": {"state": "done"}}, "updated": "2026-12-01T10:00:00"}')
     (row,) = operations.env_rows(project.root / "envs", quiet)
     assert (row.progress, row.updated, row.status_error) == ("1 done (cached)", "2026-12-01 10:00", None)
+
+
+def gone_pid() -> int:
+    """A pid that ran on this machine and has ended."""
+    import subprocess
+
+    child = subprocess.Popen(["true"])
+    child.wait()
+    return child.pid
+
+
+def left_running(project, lock: dict | None) -> operations.EnvRow:
+    """t1 as a run leaves it when its process dies mid-stage: a stage still
+    running, and (or not) its lock."""
+    import json
+    import socket
+
+    project.env()
+    project.trusted_up()
+    status = json.loads((project.build() / "status.json").read_text())
+    status["stages"]["toy-app.configure"]["state"] = "running"
+    (project.build() / "status.json").write_text(json.dumps(status))
+    if lock is not None:
+        (project.build() / "lock").write_text(json.dumps({"host": socket.gethostname(), "command": "up", "since": "2026-12-09T10:00:00+0000", **lock}))
+    (row,) = operations.env_rows(project.root / "envs", Console(file=io.StringIO()))
+    return row
+
+
+def test_a_run_that_died_leaves_a_stale_lock(project):
+    row = left_running(project, {"pid": gone_pid()})
+    assert row.lock_alive is False and row.run_died
+    assert row.status == "stopped (run died)"
+    assert row.lock_note == "stale"
+    assert "that process is gone. Up resumes" in operations.lock_advice(row.lock, row.lock_alive, row.run_died)
+    listed = project.demo("list").output
+    assert "stopped (run died)" in listed and "stale" in listed and "t1: Locked by 'up' on " in listed
+
+
+def test_a_run_that_died_without_its_lock(project):
+    row = left_running(project, None)
+    assert row.run_died and row.lock is None and row.lock_note == ""
+    assert operations.lock_advice(row.lock, row.lock_alive, row.run_died).startswith("A run stopped without finishing")
+
+
+def test_a_run_going_here_or_elsewhere_is_running(project):
+    import os
+
+    here = left_running(project, {"pid": os.getpid()})
+    assert (here.status, here.lock_alive, here.lock_note) == ("running", True, "up here")
+    (project.build() / "lock").write_text('{"host": "elsewhere", "pid": 1, "command": "down"}')
+    (there,) = operations.env_rows(project.root / "envs", Console(file=io.StringIO()))
+    assert (there.status, there.lock_alive, there.lock_note) == ("running", None, "down on elsewhere")
+    (project.build() / "lock").write_text("not json")
+    (unreadable,) = operations.env_rows(project.root / "envs", Console(file=io.StringIO()))
+    assert (unreadable.status, unreadable.lock_note) == ("running", "unreadable")
+
+
+def test_list_says_status_in_words(project):
+    project.env()
+    assert "not deployed" in project.demo("list").output
+    project.trusted_up()
+    listed = project.demo("list").output
+    assert " up " in listed and "lock" not in listed  # no lock column while nothing holds one

@@ -17,8 +17,10 @@ from pathlib import Path
 
 from rich.console import Console
 from rich.markup import escape
+from rich.text import Text
 
 from . import aws, checks, refs, trust
+from . import backend as backend_mod
 from . import hosts as hosts_mod
 from . import sweep as sweep_mod
 from .errors import DemoError, ValidationError
@@ -376,11 +378,36 @@ class EnvRow:
     status_error: str | None = None  # it loads, but its progress cannot be read
     stages: list[StageRow] = field(default_factory=list)  # the switched-on components' stages, with their progress
     cached: bool = False  # the progress is this machine's last copy
+    lock: dict | None = None  # who holds the run lock: None when nobody does, {} when it cannot be read
+    lock_alive: bool | None = None  # whether that run is still going; None when this machine cannot tell
+
+    @property
+    def run_died(self) -> bool:
+        """Stages say running, but no run is: the lock is gone, or its process
+        ended on this machine. Up resumes; a lock left behind needs Unlock."""
+        if self.cached or not any(s.state == "running" for s in self.stages):
+            return False
+        return self.lock is None or self.lock_alive is False
 
     @property
     def status(self) -> str:
         """One word or so for the whole environment, from its stages."""
-        return overall([s.state for s in self.stages]) if self.stages else ""
+        if not self.stages:
+            return ""
+        return RUN_DIED if self.run_died else overall([s.state for s in self.stages])
+
+    @property
+    def lock_note(self) -> str:
+        """A word or two for a column: what holds the lock, or that its run is
+        gone. lock_advice says the rest."""
+        if self.lock is None:
+            return ""
+        if not self.lock.get("command"):
+            return "unreadable"
+        if self.lock_alive is False:
+            return "stale"
+        command = self.lock.get("command")
+        return f"{command} here" if self.lock_alive else f"{command} on {self.lock.get('host')}"
 
 
 def overall(states: list[str]) -> str:
@@ -394,7 +421,38 @@ def overall(states: list[str]) -> str:
     return f"partly up ({finished} of {len(states)} stages)" if finished else "not deployed"
 
 
-STATUS_STYLES = {"up": "green", "running": "cyan", "failed": "red", "stopped": "yellow", "not deployed": "dim"}
+RUN_DIED = "stopped (run died)"
+STATUS_STYLES = {"up": "green", "running": "cyan", "failed": "red", "stopped": "yellow", RUN_DIED: "yellow", "not deployed": "dim"}
+
+
+def status_text(row: EnvRow) -> Text:
+    """The status column of suse-demo list and the TUI's home: a word or so, coloured."""
+    if row.error:
+        return Text(row.error, style="red")
+    if row.status_error and not row.stages:
+        return Text(row.status_error, style="yellow")
+    word = row.status or row.progress
+    style = STATUS_STYLES.get(word, "yellow" if word.startswith("partly") else "")
+    return Text.assemble((word, style), (" (cached)" if row.cached else "", "dim"))
+
+
+def lock_advice(lock: dict | None, alive: bool | None, died: bool) -> str:
+    """A sentence on the run lock and a run that died, for a person deciding
+    whether to Up, wait, or Unlock. Empty when there is nothing to say."""
+    if lock is None:
+        return "A run stopped without finishing: its process ended. Up resumes where it stopped." if died else ""
+    if not lock.get("command"):
+        return "Locked, and the lock cannot be read to say by what. If no run is going anywhere, Unlock releases it."
+    who = backend_mod.describe_holder(lock)
+    if alive is False:
+        return f"Locked by {who}, and that process is gone. Up resumes where it stopped; if it says the environment is locked, Unlock releases it."
+    if alive:
+        return f"Running here: {who}."
+    return f"Locked by {who}. Only that machine can tell whether it is still going; Unlock only if it is not."
+
+
+def lock_text(row: EnvRow) -> Text:
+    return Text(row.lock_note, style="red" if row.lock_alive is False or row.lock == {} else "cyan")
 
 
 def env_rows(folder: Path, console: Console) -> list[EnvRow]:
@@ -416,6 +474,11 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
             row.progress = ", ".join(f"{n} {k}" for k, n in states.items()) or "not deployed"
             row.updated = (session.status.get("updated") or "")[:16].replace("T", " ")
             status: dict | None = session.status
+            try:  # after the progress: a run that ends in between shows as died until the next look
+                row.lock = session.store.holder()
+            except Exception:  # noqa: BLE001 - an unreadable lock is a lock nobody can vouch for
+                row.lock = {}
+            row.lock_alive = backend_mod.run_alive(row.lock) if row.lock else None
         except Exception as exc:  # noqa: BLE001 - one unreadable status should not hide the others
             status = cached_status(env)
             if status and status.get("stages"):

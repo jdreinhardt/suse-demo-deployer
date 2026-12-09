@@ -119,6 +119,17 @@ def test_a_lock_left_in_the_bucket_is_never_taken_over(store, env):
     store.acquire("up")
 
 
+def test_the_holder_is_read_from_the_bucket(store, env):
+    assert store.holder() is None
+    store.acquire("up")
+    other = backend.Backend(env).store()  # another screen, or another machine
+    assert (other.holder()["command"], backend.run_alive(other.holder())) == ("up", True)
+    store.release()
+    assert other.holder() is None
+    s3().put_object(Bucket=BUCKET, Key="t1/_demo/lock", Body=b"not json")
+    assert other.holder() == {} and backend.run_alive({}) is None
+
+
 def test_an_unreadable_lock_still_refuses(store):
     s3().put_object(Bucket=BUCKET, Key="t1/_demo/lock", Body=b"not json")
     with pytest.raises(DemoError, match="^environment is locked, and its lock cannot be read to say by what. If no run is going, release it with 'suse-demo unlock'.$"):

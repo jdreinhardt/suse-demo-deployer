@@ -175,6 +175,10 @@ class StatusStore:
     def force_release(self) -> bool:
         raise NotImplementedError
 
+    def holder(self) -> dict | None:
+        """Who holds the run lock: None when nobody does, {} when it cannot be read."""
+        raise NotImplementedError
+
     def write_lock(self, text: str) -> None:
         """Stores env.lock beside the state. Only the s3 backend keeps a copy there."""
 
@@ -186,11 +190,7 @@ class StatusStore:
     def _locked(holder: dict) -> DemoError:
         if not holder.get("command"):
             return DemoError("environment is locked, and its lock cannot be read to say by what. If no run is going, release it with 'suse-demo unlock'.")
-        return DemoError(
-            f"environment is locked by '{holder.get('command')}' on {holder.get('host')} "
-            f"(pid {holder.get('pid')}) since {holder.get('since')}. If that run is gone, "
-            "release it with 'suse-demo unlock'."
-        )
+        return DemoError(f"environment is locked by {describe_holder(holder)}. If that run is gone, release it with 'suse-demo unlock'.")
 
 
 class LocalStore(StatusStore):
@@ -226,6 +226,15 @@ class LocalStore(StatusStore):
         existed = self.env.paths.lock.exists()
         self.release()
         return existed
+
+    def holder(self) -> dict | None:
+        try:
+            text = self.env.paths.lock.read_text()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return {}
+        return _parse_holder(text)
 
 
 class S3Store(StatusStore):
@@ -281,8 +290,41 @@ class S3Store(StatusStore):
         self.release()
         return True
 
+    def holder(self) -> dict | None:
+        try:
+            body = self.s3.get_object(Bucket=self.bucket, Key=self.lock_key)["Body"].read()
+        except ClientError as exc:
+            if aws.error_code(exc) in ("NoSuchKey", "NoSuchBucket", "404"):
+                return None
+            raise
+        return _parse_holder(body)
+
     def write_lock(self, text: str) -> None:
         self.shared_lock.write(text)
+
+
+def _parse_holder(text: str | bytes) -> dict:
+    try:
+        holder = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return holder if isinstance(holder, dict) else {}
+
+
+def describe_holder(holder: dict) -> str:
+    """'up' on host (pid 123) since 2026-12-09T10:00:00+0000."""
+    return f"'{holder.get('command')}' on {holder.get('host')} (pid {holder.get('pid')}) since {holder.get('since')}"
+
+
+def run_alive(holder: dict) -> bool | None:
+    """Whether the run holding a lock is still going. Known only on the host it
+    runs on; None elsewhere, or when the lock cannot be read."""
+    if not holder or holder.get("host") != socket.gethostname():
+        return None
+    try:
+        return _alive(int(holder.get("pid") or 0))
+    except (TypeError, ValueError):
+        return None
 
 
 def _alive(pid: int) -> bool:

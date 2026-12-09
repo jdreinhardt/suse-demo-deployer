@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from builders import script_component
 from textual.widgets import Button, DataTable, Input, Select, SelectionList
 
 from suse_demo import lookups
@@ -552,3 +553,95 @@ async def test_an_edit_shows_its_component_pages_in_the_sidebar_from_the_start(w
         assert steps[:3] == ["basics", "network", "components"] and steps[-2:] == ["secrets", "review"]
         assert "c-mlm" in steps and "c-rancher" in steps and "c-liz" not in steps  # liz is switched off
         assert await nav_to(pilot, "c-mlm") == "c-mlm"
+
+
+async def test_check_with_aws_runs_validates_checks_on_the_unwritten_file(workspace, tmp_path, monkeypatch):
+    """The review's Check with AWS: suse-demo validate's checks on the text as it
+    would be written, AWS stubbed here. A pasted secret is not there to check
+    yet, so it is left out rather than reported missing."""
+    from suse_demo import backend, checks
+    from suse_demo.checks import Finding
+
+    seen = []
+
+    def remote(env, only=None, principal=None):
+        seen.append((env.name, env.file.name))
+        return [Finding("ok", "AWS account 123456789012 as tester"), Finding("error", "key pair demo-key not found in us-east-2")]
+
+    monkeypatch.setattr(checks, "remote", remote)
+    monkeypatch.setattr(backend, "shared_lock", lambda raw: None)  # env.lock in the bucket: no bucket here
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    app = wizard_app(new_name="probe")
+    async with app.run_test(size=(160, 70)) as pilot:
+        wizard = app.screen
+        await to_component(pilot, "liz")
+        while wizard.steps[wizard.step] != "secrets":
+            await next_step(pilot)
+        wizard.query_one("#secret-bedrock_token", Input).value = "s3cr3t-value"
+        await pilot.pause()
+        await to_review(pilot)
+        await press(pilot, "check-aws")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        shown = shown_text(wizard.query_one("#review-aws"))
+        assert not wizard.query_one("#check-aws", Button).disabled
+    assert seen == [("probe", ".probe.wizard-check.yaml")], shown
+    assert not list(Path("envs").glob(".*wizard-check*"))  # the probe is gone
+    assert "problem" in shown and "to fix before up" in shown
+    assert "AWS account 123456789012 as tester" in shown and "key pair demo-key not found" in shown
+    assert "bedrock_token" not in shown.split("Pasted secrets")[0]  # not reported missing
+    assert "Pasted secrets (bedrock_token) are kept when you Write" in shown
+    assert not Path("envs/probe.yaml").exists()  # checking writes nothing
+
+
+async def test_an_external_component_is_added_by_its_source(workspace):
+    """Its name comes from its component.yaml, what it needs is ticked with
+    it, it gets a page from its inputs, and the file names its source."""
+    workspace.component(
+        script_component(
+            "extra",
+            description="An extra, from elsewhere",
+            depends_on=["networking"],
+            inputs={"size": {"type": "int", "default": 1, "description": "how many"}},
+        )
+    )
+    app = wizard_app(new_name="ext")
+    async with app.run_test(size=(160, 70)) as pilot:
+        wizard = app.screen
+        await fill(pilot, keypair="k", private_key=str(workspace.key))
+        await next_step(pilot)
+        await fill(pilot, domain="e.internal", admin_cidrs="203.0.113.4/32")
+        wizard.query_one("#backend", Select).value = "local"
+        await next_step(pilot)
+        listed = wizard.query_one(SelectionList)
+        listed.deselect_all()
+        await pilot.pause()
+        assert not wizard.query_one("#ext-sha256").display
+        await fill(pilot, **{"ext-source": "https://example.com/x.tar.gz"})
+        assert wizard.query_one("#ext-sha256").display  # a remote archive needs its checksum
+        await press(pilot, "ext-add")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "needs sha256" in shown_text(wizard.query_one("#ext-status"))
+        await fill(pilot, **{"ext-source": "path:../src/nowhere"})
+        await press(pilot, "ext-add")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "no component.yaml" in shown_text(wizard.query_one("#ext-status"))
+        await fill(pilot, **{"ext-source": "path:../src/extra"})
+        await press(pilot, "ext-add")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert "Added extra 1.0.0" in shown_text(wizard.query_one("#ext-status"))
+        assert set(listed.selected) == {"extra", "networking"}
+        assert await next_step(pilot) == "c-extra"
+        (size,) = [f for f in wizard.query_one("#form-extra").query(FieldInput) if f.field.key == "size"]
+        size.query_one(Input).value = "3"
+        await pilot.pause()
+        await to_review(pilot)
+        assert "check out" in str(wizard.query_one("#review-check").render())
+        await press(pilot, "write")
+    data = yaml.safe_load(Path("envs/ext.yaml").read_text())
+    assert data["components"]["extra"] == {"source": "path:../src/extra", "size": 3}
+    env = load_environment(Path("envs/ext.yaml"), check=True)
+    assert env.components["extra"].definition.description == "An extra, from elsewhere"

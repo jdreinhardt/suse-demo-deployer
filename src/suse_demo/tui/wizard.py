@@ -15,6 +15,7 @@ import difflib
 import inspect
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 import yaml
@@ -28,12 +29,14 @@ from textual.screen import Screen
 from textual.suggester import SuggestFromList
 from textual.widgets import Button, ContentSwitcher, Footer, Header, Input, Label, OptionList, Select, SelectionList, Static
 from textual.widgets.option_list import Option
+from textual.widgets.selection_list import Selection
 
-from .. import forms, lookups, paths, schema
+from .. import checks, forms, lookups, paths, schema, sources
 from .. import secrets as secrets_mod
 from ..envfile import EnvFile
 from ..errors import DemoError, ValidationError
 from ..model import Component, load_catalog, load_component, load_environment
+from ..operations import ICONS
 from .fields import Form, KeyValues
 
 HEADER = "An environment: everything one deployment needs, in one file.\nWritten by 'suse-demo new'; edit it here or with 'suse-demo edit'.\n\n  suse-demo validate -e {name}\n  suse-demo up -e {name}"
@@ -93,6 +96,21 @@ def in_dependency_order(names: list[str], definitions: dict[str, Component]) -> 
     for name in names:
         visit(name)
     return ordered
+
+
+def fetch_external(source: str, sha256: str | None, base_dir: Path) -> Component:
+    """The component a source holds, fetched into the cache as up would fetch
+    it; its name is the one in its component.yaml. Nothing is recorded: the
+    environment's lock is written when it is next loaded."""
+    spec = sources.parse("new", source, sha256, base_dir)
+    if not spec.external:
+        raise DemoError("expected path:<folder>, git::<url>, file:<archive> or https://<archive>")
+    resolved = sources.resolve("new", spec, sources.Lock(Path(os.devnull)), "use", [], base_dir)
+    raw = yaml.safe_load((resolved.folder / "component.yaml").read_text()) or {}
+    name = raw.get("name") if isinstance(raw, dict) else None
+    if not isinstance(name, str) or not name:
+        raise DemoError(f"{resolved.describe()}: its component.yaml has no name")
+    return load_component(name, resolved.folder)
 
 
 def _hint(found: list[str] | None, what: str) -> str:
@@ -213,12 +231,22 @@ class Wizard(Screen[Path | None]):
                         yield Static("Tick what to deploy. What a component needs is ticked with it.", classes="description")
                         yield SelectionList(id="component-list", compact=True)
                         yield Label("", id="components-error", classes="error")
+                        with Vertical(classes="field", id="external-field"):
+                            yield Label("[b]Add an external component[/b]  [dim]by its source; its name comes from its component.yaml[/dim]")
+                            with Horizontal(classes="row"):
+                                yield Input(id="ext-source", placeholder="path:../folder, git::https://…//sub?ref=v1, or an archive", compact=True)
+                                yield Button("Add", id="ext-add", compact=True)
+                            yield Input(id="ext-sha256", placeholder="the archive's sha256 ('suse-demo component pack' prints it)", compact=True)
+                            yield Static("", id="ext-status", classes="hint")
                     with VerticalScroll(id="step-secrets"):
                         yield Static("Where each secret is read from when it is needed: env:NAME, op://vault/item/field, or file:path (mode 0600). Or paste the value itself: it is hidden, kept in a file of its own (mode 0600) when you Write, and the environment file names only that file.", classes="description")
                         yield Vertical(id="secret-fields")
                         yield Label("", id="secrets-error", classes="error")
                     with VerticalScroll(id="step-review"):
                         yield Static("", id="review-check")
+                        with Horizontal(classes="bar", id="review-actions"):
+                            yield Button("Check with AWS", id="check-aws", compact=True, tooltip="What 'suse-demo validate' checks: credentials, permissions, key pair, quotas, images. Reads only.")
+                        yield Static("", id="review-aws")
                         yield Static("", id="review-text")
         with Horizontal(id="wizard-buttons", classes="bar"):
             yield Button("Back", id="back", compact=True)
@@ -234,22 +262,80 @@ class Wizard(Screen[Path | None]):
         self.order = list(dict.fromkeys([*components, *self.definitions, *sorted(self.broken)]))
         for name in self.order:
             entry = components.get(name) or {}
-            definition = self.definitions.get(name)
-            source = f" ({entry['source']})" if entry.get("source") else ""
             ticked = name in components and entry.get("enabled", True) is not False
-            if definition is None and name in self.broken and not entry.get("source"):
-                # Shown, not hidden: without its definition it gets no page, and its entry stays as written.
-                note = f"[red]does not load, so it has no page: {escape(self.broken[name])}[/red]"
-            else:
-                note = f"[dim]{escape(definition.description if definition else self.external_notes.get(name, 'external component'))}[/dim]"
-            options.append((f"[b]{escape(name)}[/b]{escape(source)} {note}", name, ticked))
+            options.append(Selection(self._option_prompt(name), name, ticked, id=name))
         if self.broken:
             self.notify(f"Not loading: {', '.join(sorted(self.broken))}. The components step says why.", severity="warning", timeout=10)
         self.query_one("#component-list", SelectionList).add_options(options)
+        self.query_one("#ext-sha256").display = False
         self._show_step()
         self.lookup_profiles()
         self.lookup_region_things(self.query_one("#profile", Input).value or None, self.query_one("#region", Input).value)
         self._bucket_visible()
+
+    def _option_prompt(self, name: str) -> str:
+        entry = (self.raw.get("components") or {}).get(name) or {}
+        definition = self.definitions.get(name)
+        source = f" ({entry['source']})" if entry.get("source") else ""
+        if definition is None and name in self.broken and not entry.get("source"):
+            # Shown, not hidden: without its definition it gets no page, and its entry stays as written.
+            note = f"[red]does not load, so it has no page: {escape(self.broken[name])}[/red]"
+        else:
+            note = f"[dim]{escape(definition.description if definition else self.external_notes.get(name, 'external component'))}[/dim]"
+        return f"[b]{escape(name)}[/b]{escape(source)} {note}"
+
+    # --- External components --------------------------------------------------------
+
+    def action_add_external(self) -> None:
+        source = self.query_one("#ext-source", Input).value.strip()
+        sha256 = self.query_one("#ext-sha256", Input).value.strip() or None
+        if not source:
+            self.query_one("#ext-status", Static).update("[red]Give a source first.[/red]")
+            return
+        self.query_one("#ext-add", Button).disabled = True
+        self.query_one("#ext-status", Static).update(f"Fetching {escape(source)}…")
+        self.add_external(source, sha256)
+
+    @work(thread=True, exclusive=True, group="external")
+    def add_external(self, source: str, sha256: str | None) -> None:
+        base_dir = (self.path.parent if self.path else self.envs).resolve()
+        try:
+            definition = fetch_external(source, sha256, base_dir)
+        except DemoError as exc:
+            message = "; ".join(exc.problems) if isinstance(exc, ValidationError) else str(exc)
+            self.app.call_from_thread(self._external_done, None, source, sha256, re.sub(r"components\.new(\.source)?:\s*", "", message))
+            return
+        except Exception as exc:  # noqa: BLE001 - a fetch that breaks is said, not raised
+            self.app.call_from_thread(self._external_done, None, source, sha256, f"{type(exc).__name__}: {exc}")
+            return
+        self.app.call_from_thread(self._external_done, definition, source, sha256, "")
+
+    def _external_done(self, definition: Component | None, source: str, sha256: str | None, problem: str) -> None:
+        self.query_one("#ext-add", Button).disabled = False
+        status = self.query_one("#ext-status", Static)
+        if definition is None:
+            status.update(f"[red]{escape(problem)}[/red]")
+            return
+        name = definition.name
+        components = self.raw.get("components") or {}
+        entry = {k: v for k, v in (components.get(name) or {}).items() if k != "sha256"}
+        entry["source"] = source
+        if sha256:
+            entry["sha256"] = sha256
+        self.raw["components"] = {**components, name: entry}
+        self.definitions[name] = definition
+        self.broken.pop(name, None)
+        selection = self.query_one("#component-list", SelectionList)
+        if name in self.order:
+            selection.replace_option_prompt(name, self._option_prompt(name))
+        else:
+            self.order.append(name)
+            selection.add_option(Selection(self._option_prompt(name), name, False, id=name))
+        selection.select(name)  # and, through the change it makes, what it needs
+        self.query_one("#ext-source", Input).value = ""
+        self.query_one("#ext-sha256", Input).value = ""
+        trust = f"'suse-demo trust -e {self.raw.get('name') or 'NAME'}'"
+        status.update(f"[green]Added {escape(name)} {escape(definition.version)}.[/green] [dim]It runs only once trusted: Up shows its code to review, or run {escape(trust)}.[/dim]")
 
     # --- Lookups ----------------------------------------------------------------------
 
@@ -288,7 +374,9 @@ class Wizard(Screen[Path | None]):
         box.value = ", ".join(cidrs)
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id in ("profile", "region"):
+        if event.input.id in ("ext-source", "ext-sha256"):
+            self.action_add_external()
+        elif event.input.id in ("profile", "region"):
             self.lookup_region_things(self.query_one("#profile", Input).value or None, self.query_one("#region", Input).value)
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -375,7 +463,7 @@ class Wizard(Screen[Path | None]):
                 break
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
-        handlers = {"next": self.action_next, "back": self.action_back, "cancel": self.action_cancel, "write": self.action_write, "my-ip": self.lookup_ip}
+        handlers = {"next": self.action_next, "back": self.action_back, "cancel": self.action_cancel, "write": self.action_write, "my-ip": self.lookup_ip, "check-aws": self.action_check_aws, "ext-add": self.action_add_external}
         if event.button.id in handlers:
             event.stop()
             result = handlers[event.button.id]()
@@ -594,7 +682,9 @@ class Wizard(Screen[Path | None]):
         return secrets_mod.file_ref(self.raw.get("name") or "env", secret)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "keypair":
+        if event.input.id == "ext-source":  # only a remote archive needs its checksum
+            self.query_one("#ext-sha256").display = event.value.strip().startswith(("https://", "http://"))
+        elif event.input.id == "keypair":
             key = self.query_one("#private_key", Input)
             if not key.value and self.key_paths.get(event.value):
                 key.value = self.key_paths[event.value]
@@ -675,24 +765,70 @@ class Wizard(Screen[Path | None]):
             shown = Syntax(self.preview, "yaml", line_numbers=True)
         self.query_one("#review-text", Static).update(shown)
         self.query_one("#review-check", Static).update("Checking the file…")
+        self.query_one("#review-aws", Static).display = False  # an earlier AWS check was of other text
         self.check(self.preview)
 
-    @work(thread=True, exclusive=True, group="check")
-    def check(self, text: str) -> None:
-        name = self.raw["name"]
-        probe = (self.path.parent if self.path else self.envs) / f".{name}.wizard-check.yaml"
+    @contextmanager
+    def _probe(self, text: str):
+        """The text as a file beside where it will go, so relative paths and
+        the environment's .build folder resolve as they will; gone afterwards."""
+        probe = (self.path.parent if self.path else self.envs) / f".{self.raw['name']}.wizard-check.yaml"
         try:
             probe.parent.mkdir(parents=True, exist_ok=True)
             probe.write_text(text)
-            load_environment(probe, check=True)
-            result = "[green]✔ schema, references and stage graph check out.[/green] [dim]'suse-demo validate' also checks AWS.[/dim]"
-        except ValidationError as exc:
-            result = "[red]" + escape("\n".join(f"✖ {p}" for p in exc.problems)) + "[/red]"
-        except DemoError as exc:
-            result = f"[red]✖ {escape(str(exc))}[/red]"
+            yield probe
         finally:
             probe.unlink(missing_ok=True)
+
+    @staticmethod
+    def _problems(exc: DemoError) -> str:
+        if isinstance(exc, ValidationError):
+            return "[red]" + escape("\n".join(f"✖ {p}" for p in exc.problems)) + "[/red]"
+        return f"[red]✖ {escape(str(exc))}[/red]"
+
+    @work(thread=True, exclusive=True, group="check")
+    def check(self, text: str) -> None:
+        try:
+            with self._probe(text) as probe:
+                load_environment(probe, check=True)
+            result = "[green]✔ schema, references and stage graph check out.[/green] [dim]Check with AWS for the rest of what 'suse-demo validate' checks.[/dim]"
+        except DemoError as exc:
+            result = self._problems(exc)
         self.app.call_from_thread(self.query_one("#review-check", Static).update, result)
+
+    def action_check_aws(self) -> None:
+        if self.steps[self.step] != "review" or not self.preview:
+            return
+        self.query_one("#check-aws", Button).disabled = True
+        shown = self.query_one("#review-aws", Static)
+        shown.update("Checking with AWS…")
+        shown.display = True
+        self.check_aws(self.preview)
+
+    @work(thread=True, exclusive=True, group="check-aws")
+    def check_aws(self, text: str) -> None:
+        """suse-demo validate's checks, on the text as it would be written. Pasted
+        secrets are not written yet, so those are left out."""
+        try:
+            with self._probe(text) as probe:
+                env = load_environment(probe, check=True, shared=True)
+                needed = checks.secrets_needed(env) - set(self.values)
+                findings = checks.sources(env, env.name) + checks.local(env, needed) + checks.remote(env)
+            lines = [f"{ICONS[f.level]} {escape(f.message)}" for f in findings]
+            if self.values:
+                lines.append(f"[dim]Pasted secrets ({escape(', '.join(sorted(self.values)))}) are kept when you Write, and checked from then on.[/dim]")
+            errors = sum(f.level == "error" for f in findings)
+            heading = f"[red]{errors} problem{'s' * (errors != 1)} to fix before up.[/red]" if errors else "[green]Ready for up, as far as AWS can tell.[/green]"
+            result = "\n".join([heading, *lines])
+        except DemoError as exc:
+            result = self._problems(exc)
+        except Exception as exc:  # noqa: BLE001 - a check that breaks is said, not raised
+            result = f"[red]✖ the AWS check failed: {escape(type(exc).__name__)}: {escape(str(exc))}[/red]"
+        self.app.call_from_thread(self._show_aws, result)
+
+    def _show_aws(self, result: str) -> None:
+        self.query_one("#review-aws", Static).update(result)
+        self.query_one("#check-aws", Button).disabled = False
 
     def action_write(self) -> None:
         if self.steps[self.step] != "review" or not self.preview:

@@ -282,3 +282,12 @@ Confirm, TrustReview, EntryEditor {
 .summary {
     padding: 0 0 1 0;
 }
+
+#review-actions {
+    margin: 1 0 0 0;
+}
+
+#review-aws {
+    height: auto;
+    margin: 0 0 1 0;
+}

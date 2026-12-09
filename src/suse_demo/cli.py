@@ -552,17 +552,17 @@ def list_cmd(folder: Path) -> None:
     if not rows:
         console.print(f"No environment files in {folder}/.")
         return
+    locks = any(row.lock is not None for row in rows)
     table = Table(box=None, pad_edge=False)
-    for column in ("env", "file", "region", "components", "progress", "updated"):
+    for column in ("env", "file", "region", "components", "status", "updated") + (("lock",) if locks else ()):
         table.add_column(column)
     for row in rows:
-        if row.error:
-            table.add_row(row.name, str(row.file), "", "", f"[red]{row.error}[/red]", "")
-        elif row.status_error:
-            table.add_row(row.name, str(row.file), row.region, row.components, f"[yellow]{row.status_error}[/yellow]", "")
-        else:
-            table.add_row(row.name, str(row.file), row.region, row.components, row.progress, row.updated)
+        cells = [row.name, str(row.file), row.region, row.components, operations.status_text(row), row.updated]
+        table.add_row(*cells, *([operations.lock_text(row)] if locks else []))
     console.print(table)
+    for row in rows:
+        if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
+            console.print(f"[yellow]{escape(row.name)}:[/yellow] {escape(advice)}", highlight=False)
 
 
 MANAGED_POLICY_LIMIT = 6144  # characters, not counting whitespace

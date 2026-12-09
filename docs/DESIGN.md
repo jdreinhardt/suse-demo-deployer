@@ -1068,7 +1068,22 @@ the wizard. Textual is imported only by those three commands.
   reached, and `suse-demo list` does the same, marking such progress "(cached)".
 - **Review before writing.** The last step shows the new file, or the diff of
   an edit, and checks it offline (schema, references, stage graph) the way
-  `load_environment` does; `suse-demo validate` still does the AWS checks.
+  `load_environment` does. Check with AWS runs `suse-demo validate`'s checks on
+  the same unwritten text, from a probe file beside where it will go; a
+  secret pasted as a value is left out, since its file is written only on
+  Write.
+- **External components by source.** The components step fetches a
+  `path:`, `git::` or archive source into the cache as up would, takes the
+  name from its `component.yaml`, and adds it ticked, with what it depends
+  on. Nothing is recorded in env.lock and nothing is trusted: the next load
+  records it, and Up (or `suse-demo trust`) shows its code for review.
+- **Locks and runs that died.** `StatusStore.holder()` reads who holds the
+  run lock, from the bucket or `.build/`. Stages left "running" with no lock,
+  or with a lock whose process is gone from this machine, read "stopped (run
+  died)": Up re-runs those stages. On another machine's lock nothing can tell
+  whether its run is alive, so it is named, not judged. A local lock left by
+  a dead process is taken over by the next run; a bucket lock never is, and
+  needs Unlock.
 - **Moving around the wizard.** A sidebar lists every step; until the
   components step is passed, the component pages are the ones what is ticked
   would give. Going back is free; going forward runs Next through each step
@@ -1090,11 +1105,6 @@ the wizard. Textual is imported only by those three commands.
   description, control, hint and problem, then a blank line. `app.tcss`
   opens with these rules.
 
-Not done, against the plan: adding an external component by `source:` in the
-wizard (it edits external components the file already has, but a new one is
-added to the file by hand and trusted with `suse-demo trust` or the dashboard's
-review); a "validate with AWS" button on the review (run Validate from the
-dashboard after writing); and a lock-holder column on the home screen.
 `migrate-state`, `update`, `component check-permissions` and `permissions`
 stay CLI-only; the dashboard names them.
 

@@ -65,7 +65,7 @@ class Home(Screen):
         self.title = "suse-demo"
         self.sub_title = f"environments in {self.envs}/"
         table = self.query_one(DataTable)
-        table.add_columns("env", "status", "region", "components", "updated")
+        table.add_columns("env", "status", "region", "components", "updated", "lock")
         self.query_one("#env-detail").border_title = "stages"
         self._enable(None)
         self.action_refresh()
@@ -86,7 +86,7 @@ class Home(Screen):
         rows = self.rows
         table.clear()
         for row in rows:
-            table.add_row(row.name if not row.error else row.file.name, self._status(row), row.region, row.components, row.updated, key=str(row.file))
+            table.add_row(row.name if not row.error else row.file.name, self._status(row), row.region, row.components, row.updated, operations.lock_text(row), key=str(row.file))
         if keep is not None and str(keep.file) in table.rows:
             table.move_cursor(row=table.get_row_index(str(keep.file)))
         note = "[dim]Enter opens an environment: its stages, outputs and logs, and its runs.[/dim]" if rows else f"No environment files in {escape(str(self.envs))}/ yet. Press n to make one."
@@ -96,13 +96,7 @@ class Home(Screen):
 
     @staticmethod
     def _status(row: operations.EnvRow) -> Text:
-        if row.error:
-            return Text(row.error, style="red")
-        if row.status_error and not row.stages:
-            return Text(row.status_error, style="yellow")
-        word = row.status or row.progress
-        style = operations.STATUS_STYLES.get(word, "yellow" if word.startswith("partly") else "")
-        return Text.assemble((word, style), (" (cached)" if row.cached else "", "dim"))
+        return operations.status_text(row)
 
     def _detail(self, row: operations.EnvRow | None) -> None:
         """The highlighted environment's stages, a line per component, each
@@ -116,6 +110,8 @@ class Home(Screen):
             box.update(f"[red]{escape(row.file.name)} does not load:[/red] {escape(row.error)}\n[dim]Fix the file, or press e to edit it.[/dim]")
             return
         heading = Text.assemble((row.name, "bold"), "  ", self._status(row), (f"  ·  updated {row.updated}" if row.updated else "", "dim"))
+        if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
+            heading = Text.assemble(heading, "\n", (advice, "yellow" if row.lock_alive is not True else "cyan"))
         if not row.stages:
             box.update(heading)
             return

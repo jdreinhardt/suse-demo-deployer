@@ -24,6 +24,7 @@ from textual.screen import Screen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Header, RichLog, Select, Static, TabbedContent, TabPane, TextArea
 
 from .. import operations, proc, trust
+from ..backend import run_alive
 from ..errors import DemoError, ValidationError
 from ..model import Environment, load_environment, resolve_env_path
 from ..runner import Session
@@ -119,12 +120,19 @@ class EnvironmentScreen(Screen):
             notes.append(f"AWS could not be reached ({type(first).__name__}).")
         status: dict | None = None
         outputs: dict = {}
+        lock: dict | None = None
+        lock_read = False
         if reachable:
             session = None
             try:
                 session = Session(env, quiet)
                 session.load_status()
                 status = session.status
+                try:
+                    lock = session.store.holder()
+                except Exception:  # noqa: BLE001 - unreadable: said as such, not raised
+                    lock = {}
+                lock_read = True
                 for name in env.enabled():
                     try:
                         data = operations.component_outputs(session, name, show_all=False)
@@ -152,7 +160,12 @@ class EnvironmentScreen(Screen):
             for row in rows:
                 if row.state == "pending":
                     row.state = "unknown"
-        self.app.call_from_thread(self.show, env, rows, outputs, notes)
+        advice = ""
+        if lock_read:
+            alive = run_alive(lock) if lock else None
+            died = any(row.state == "running" for row in rows) and (lock is None or alive is False)
+            advice = operations.lock_advice(lock, alive, died)
+        self.app.call_from_thread(self.show, env, rows, outputs, notes, advice)
 
     def show_problem(self, message: str) -> None:
         self.query_one("#env-summary", Static).update(f"[red]{escape(message)}[/red]")
@@ -161,7 +174,7 @@ class EnvironmentScreen(Screen):
         except OSError:
             pass
 
-    def show(self, env: Environment, rows: list[operations.StageRow], outputs: dict, notes: list[str] | None = None) -> None:
+    def show(self, env: Environment, rows: list[operations.StageRow], outputs: dict, notes: list[str] | None = None, lock_advice: str = "") -> None:
         self.env = env
         self.title = f"suse-demo · {env.name}"
         self.sub_title = str(env.file)
@@ -171,6 +184,9 @@ class EnvironmentScreen(Screen):
         hidden = sorted({row.stage.split(".")[0] for row in rows if row.state == "disabled"})
         rows = [row for row in rows if row.state != "disabled"]
         off = f" · [dim]switched off: {escape(', '.join(hidden))}[/dim]" if hidden else ""
+        notes = list(notes or [])
+        if lock_advice and not self.running:  # during its own run, the lock and the running stages are this app's
+            notes.append(lock_advice)
         self.query_one("#env-summary", Static).update(
             f"[b]{escape(env.name)}[/b] in {escape(env.region)} · components: {escape(', '.join(env.enabled()))}{off} · state: {escape(where)}\n"
             + (f"[yellow]{escape(' '.join(notes))}[/yellow]" if notes else f"[dim]{escape(CLI_ONLY)}[/dim]")

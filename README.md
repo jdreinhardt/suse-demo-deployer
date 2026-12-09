@@ -251,7 +251,11 @@ Validate, Up, Down, Stop, Sweep, Unlock and Edit act on it. Down asks first,
 naming what it destroys; Stop stops the way Ctrl-C does, so the next Up
 resumes. Sweep lists what is still tagged for the environment in AWS and
 deletes it only if you say so. Quit (home) and Back (an environment) sit at
-the bottom right, where the wizard's buttons are.
+the bottom right, where the wizard's buttons are. A lock column says what
+holds an environment's run lock; when a run died mid-stage (its stages say
+running, but its process is gone), the status reads "stopped (run died)" and
+the panel says whether Up resumes or Unlock is needed first. `suse-demo list`
+uses the same status words and lock column.
 Without AWS (logged out, offline) it still shows the plan: every stage and
 what it waits for, with the progress this machine last saw.
 
@@ -265,7 +269,10 @@ components, one page per component built from that component's inputs,
 secrets, and a review, listed in a sidebar: pick one to go back to it, or
 forward, which checks each step on the way and stops at the first with a
 problem. Ticking a component ticks what it depends on, and a
-page asks only what applies to the components chosen. Image lists offer only
+page asks only what applies to the components chosen. An external component
+is added on the components step by its source (`path:`, `git::` or an
+archive); it is fetched, named from its `component.yaml` and gets a page like
+the bundled ones, and Up asks to trust it before it runs. Image lists offer only
 the images a component takes; MLM's products are picked from a list with what
 each takes to sync; AppCo's clusters are picked from those the Rancher and EKS
 pages define. A new map entry, such as an MLM client, can be several at once,
@@ -277,7 +284,9 @@ the reference names. With
 AWS credentials it offers regions, key pairs, buckets and your public address
 to pick from; without them, every field is plain text. An edit changes only
 the lines it must, so comments and layout stay, and the review shows the diff
-before anything is written.
+before anything is written. Check with AWS on the review runs what
+`suse-demo validate` checks (credentials, permissions, key pair, quotas, images)
+on the file as it would be written, before it is.
 
 ![A component page in the wizard](docs/images/tui-wizard.svg)
 
