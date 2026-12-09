@@ -1,0 +1,7 @@
+# Every value this module needs is deployment-wide and lives in the env file
+# (network.domain, network.admin_cidrs). Only read when running tofu by hand.
+#
+# private_domain_name = "example.com"
+# ssh_allowed_ips = [
+#   "0.0.0.0/32" # Replace with your IP(s) in CIDR notation
+# ]

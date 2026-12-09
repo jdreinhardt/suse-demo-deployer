@@ -1,0 +1,122 @@
+# yaml-language-server: $schema=../../docs/component.schema.json
+name: eks
+version: 1.0.0
+requires_tool: ">=0.1"
+description: Amazon EKS in the demo VPC, imported into Rancher Prime
+providers: [aws]
+
+# Rancher, because the import registers this cluster with it.
+depends_on: [networking, rancher]
+
+# AWS actions OpenTofu needs to create, refresh and destroy this component's
+# resources; validate and up check them (see README, "AWS permissions").
+# Collected from CloudTrail for a test deploy, plus what CloudTrail does not
+# log: iam:PassRole and tag-on-create (ec2:CreateTags and the like).
+permissions:
+  ec2: [CreateSubnet, DeleteSubnet, DescribeSubnets, ModifySubnetAttribute,
+    AssociateRouteTable, DisassociateRouteTable, DescribeRouteTables,
+    CreateSecurityGroup, DeleteSecurityGroup, DescribeSecurityGroups,
+    DescribeSecurityGroupRules, AuthorizeSecurityGroupIngress,
+    AuthorizeSecurityGroupEgress, RevokeSecurityGroupIngress,
+    RevokeSecurityGroupEgress, CreateLaunchTemplate, CreateLaunchTemplateVersion,
+    DeleteLaunchTemplate, DescribeLaunchTemplates, DescribeLaunchTemplateVersions,
+    DescribeInstanceTypes, DescribeInstanceTypeOfferings, CreateTags, DeleteTags]
+  eks: [CreateCluster, DeleteCluster, DescribeCluster, UpdateClusterConfig,
+    UpdateClusterVersion, DescribeUpdate, CreateNodegroup, DeleteNodegroup,
+    DescribeNodegroup, UpdateNodegroupConfig, UpdateNodegroupVersion, CreateAddon,
+    DeleteAddon, DescribeAddon, UpdateAddon, DescribeAddonVersions, CreateAccessEntry,
+    DeleteAccessEntry, DescribeAccessEntry, AssociateAccessPolicy,
+    DisassociateAccessPolicy, ListAssociatedAccessPolicies, TagResource, UntagResource,
+    ListTagsForResource]
+  iam: [CreateRole, DeleteRole, GetRole, TagRole, ListAttachedRolePolicies,
+    ListRolePolicies, ListInstanceProfilesForRole, PassRole, AttachRolePolicy,
+    DetachRolePolicy, CreateServiceLinkedRole]
+
+inputs:
+  kubernetes_version:
+    type: string
+    optional: true
+    description: EKS Kubernetes version, e.g. 1.34. Unset takes EKS's default.
+  node_instance_type:
+    type: string
+    optional: true
+    description: Worker node type (default t3.large). A Graviton type gets arm64 nodes.
+  node_count:
+    type: int
+    optional: true
+    min: 1
+    description: Worker nodes (default 2)
+  rancher_name:
+    type: string
+    default: eks-demo
+    description: The cluster's name in Rancher
+  subnet_cidrs:
+    type: list
+    optional: true
+    min: 2
+    items: { type: string }
+    description: >-
+      Private subnets added to the demo VPC, one per availability zone.
+      Default 10.0.40.0/24 and 10.0.41.0/24.
+  api_public_cidrs:
+    type: list
+    optional: true
+    items: { type: string }
+    description: >-
+      Who may reach the public API endpoint (default anywhere; IAM still
+      decides access). OpenTofu uses it on deploy and teardown.
+  admin_principal_arns:
+    type: list
+    optional: true
+    items: { type: string }
+    description: IAM users or roles given cluster admin, besides whoever deploys it
+
+stages:
+  cluster:
+    description: EKS cluster, node group, subnets and IAM roles
+    action:
+      terraform:
+        module: terraform
+        vars:
+          networking: ${{ components.networking.outputs }}
+          rancher_cluster_name: ${{ inputs.rancher_name }}
+          kubernetes_version: ${{ inputs.kubernetes_version }}
+          node_instance_type: ${{ inputs.node_instance_type }}
+          node_count: ${{ inputs.node_count }}
+          subnet_cidrs: ${{ inputs.subnet_cidrs }}
+          api_public_cidrs: ${{ inputs.api_public_cidrs }}
+          admin_principal_arns: ${{ inputs.admin_principal_arns }}
+
+  # Run on the Rancher server: it creates the import record, then applies the
+  # registration manifest to EKS over the VPC with the import token.
+  import:
+    description: Import the cluster into Rancher and wait for its agent
+    after: [cluster]
+    action:
+      ansible:
+        playbook: ansible/eks-import.yml
+        inventory: ${{ components.rancher.outputs.inventory_yaml }}
+        extra_vars:
+          eks_rancher_name: ${{ stages.cluster.outputs.rancher_cluster_name }}
+          eks_cluster_name: ${{ stages.cluster.outputs.cluster_name }}
+          eks_endpoint: ${{ stages.cluster.outputs.endpoint }}
+          eks_certificate_authority: ${{ stages.cluster.outputs.certificate_authority }}
+          eks_import_token: ${{ stages.cluster.outputs.import_token }}
+
+destroy:
+  # Drop Rancher's record before the cluster goes, so Rancher is not left
+  # showing a cluster it cannot reach.
+  unimport:
+    before: [cluster]
+    best_effort: true
+    action:
+      ansible:
+        playbook: ansible/eks-unimport.yml
+        inventory: ${{ components.rancher.outputs.inventory_yaml }}
+        extra_vars:
+          eks_rancher_name: ${{ stages.cluster.outputs.rancher_cluster_name }}
+
+show:
+  EKS cluster: ${{ stages.cluster.outputs.cluster_name }}
+  Kubernetes: ${{ stages.cluster.outputs.kubernetes_version }}
+  Kubeconfig: ${{ stages.cluster.outputs.kubeconfig_command }}

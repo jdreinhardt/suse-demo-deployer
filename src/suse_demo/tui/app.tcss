@@ -1,0 +1,284 @@
+/* One look for every screen.
+ *
+ * - Every control is compact: one line, no border, on $surface. Focus tints
+ *   it with $primary, a problem with $error.
+ * - Every button is compact. A row of them is a .bar: one line on $panel,
+ *   under the header (home, environment) or above the footer (wizard).
+ * - Text is padded 1 from the edge in bars and notes, 2 in pages; a field
+ *   is its label, description, control, hint and problem, then a blank line.
+ */
+
+Screen {
+    layout: vertical;
+}
+
+/* --- Bars and buttons ------------------------------------------------------ */
+
+.bar {
+    height: 1;
+    background: $panel;
+    padding: 0 1;
+}
+
+Button {
+    margin: 0 1 0 0;
+    min-width: 8;
+}
+
+.bar Button {
+    min-width: 10;
+}
+
+/* The way out of a screen (Quit, Back) and the wizard's steps: at the right,
+   just above the footer. */
+.bar.nav, #wizard-buttons {
+    align-horizontal: right;
+}
+
+.bar.nav Button, #wizard-buttons Button {
+    margin: 0 0 0 1;
+}
+
+.bar Checkbox {
+    margin: 0 2 0 1;
+    background: $panel;
+}
+
+/* --- Text ---------------------------------------------------------------- */
+
+.note {
+    padding: 0 1;
+    height: auto;
+}
+
+/* A screen's opening words, a line below its buttons. */
+#home-note, #env-summary {
+    margin: 1 0 0 0;
+}
+
+.description, .hint {
+    color: $text-muted;
+    height: auto;
+}
+
+.error {
+    color: $error;
+    height: auto;
+}
+
+/* A field's problem takes a line only when there is one. */
+.field > .error, .form-error {
+    display: none;
+}
+
+.field > .error.shown, .form-error.shown {
+    display: block;
+}
+
+/* --- Controls ------------------------------------------------------------- */
+
+Input.-textual-compact, Select.-textual-compact > SelectCurrent {
+    padding: 0 1;
+}
+
+Input.-textual-compact, TextArea.-textual-compact, SelectionList.-textual-compact, OptionList.-textual-compact {
+    background: $surface;
+}
+
+Input.-textual-compact:focus, TextArea.-textual-compact:focus, SelectionList.-textual-compact:focus, Select.-textual-compact:focus > SelectCurrent {
+    background-tint: $primary 25%;
+}
+
+Input.-textual-compact.-invalid {
+    background-tint: $error 25%;
+}
+
+TextArea.lines, TextArea.yaml {
+    height: 6;
+}
+
+/* --- Forms ---------------------------------------------------------------- */
+
+.field {
+    height: auto;
+    margin: 0 0 1 0;
+}
+
+.form {
+    height: auto;
+}
+
+.group {
+    border-left: solid $primary 60%;
+    padding: 0 0 0 1;
+    height: auto;
+}
+
+.row, .image, .pairs, .pair, .entries, .entry-buttons, .picks {
+    height: auto;
+}
+
+.row Input, .image Input {
+    width: 1fr;
+}
+
+.row Button, .pair Button {
+    margin: 0 0 0 1;
+}
+
+.pair Button {
+    min-width: 5;
+}
+
+.pairs > .add-pair {
+    margin: 1 0 0 0;
+}
+
+.image .image-name {
+    width: 2fr;
+    margin: 0 1 0 0;
+}
+
+.image .image-arch {
+    width: 18;
+    margin: 0 1 0 0;
+}
+
+.pair .pair-key {
+    width: 30;
+    margin: 0 1 0 0;
+}
+
+.pair .pair-value {
+    width: 1fr;
+}
+
+.entries DataTable {
+    height: auto;
+    max-height: 10;
+    margin: 0 0 1 0;
+}
+
+.pick-list {
+    height: auto;
+    max-height: 14;
+}
+
+.picks > .pick-total, .picks > Button {
+    margin: 1 0 0 0;
+}
+
+.row Input.count {
+    width: 8;
+}
+
+.count-label {
+    padding: 0 1;
+}
+
+/* --- Home ------------------------------------------------------------------ */
+
+#envs {
+    height: auto;
+    max-height: 60%;
+}
+
+.panel {
+    height: 1fr;
+    margin: 1 1 0 1;
+    padding: 0 1;
+    border: round $primary 40%;
+    border-title-color: $text-muted;
+}
+
+/* --- Environment ------------------------------------------------------------ */
+
+#tabs {
+    height: 1fr;
+}
+
+#stage-log {
+    height: 1fr;
+}
+
+/* --- Wizard ------------------------------------------------------------------- */
+
+#wizard-body {
+    height: 1fr;
+}
+
+#step-nav {
+    width: 28;
+    height: 1fr;
+    background: $panel;
+    padding: 1 1;
+}
+
+#wizard-main {
+    padding: 1 2 0 2;
+}
+
+#step-title {
+    height: auto;
+    margin: 0 0 1 0;
+}
+
+#steps {
+    height: 1fr;
+}
+
+#steps > VerticalScroll {
+    height: 1fr;
+    padding: 0 1 0 0;
+}
+
+/* A page's opening words, apart from what follows. */
+#steps > VerticalScroll > .description {
+    margin: 0 0 1 0;
+}
+
+#component-list {
+    height: auto;
+    max-height: 24;
+}
+
+/* --- Dialogs ------------------------------------------------------------------ */
+
+Confirm, TrustReview, EntryEditor {
+    align: center middle;
+}
+
+.dialog {
+    width: 70;
+    height: auto;
+    max-height: 90%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+
+.dialog Input.-textual-compact, .dialog Select.-textual-compact > SelectCurrent, .dialog TextArea.-textual-compact {
+    background: $boost;
+}
+
+.dialog.wide {
+    width: 100;
+}
+
+.dialog .question {
+    margin: 0 0 1 0;
+}
+
+.dialog .buttons {
+    height: 1;
+    margin: 1 0 0 0;
+}
+
+.entry-form {
+    height: auto;
+    max-height: 30;
+}
+
+.summary {
+    padding: 0 0 1 0;
+}

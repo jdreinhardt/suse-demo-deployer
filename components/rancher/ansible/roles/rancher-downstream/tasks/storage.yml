@@ -1,0 +1,96 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Host packages Longhorn needs (open-iscsi, nfs-client), which no chart can
+# supply: longhorn-manager runs iscsiadm in the host's mount namespace.
+# Without them it crashloops and every PVC stays Pending. Runs before
+# clusters.yml, while a transactional node's reboot into the new snapshot
+# costs nothing. See docs/decisions/0007-longhorn-host-packages-first.md.
+
+- name: Check whether the storage packages are already installed
+  ansible.builtin.command:
+    cmd: rpm -q {{ downstream_storage_packages | join(' ') }}
+  register: downstream_storage_rpm
+  changed_when: false
+  failed_when: false
+  # Read-only, and every decision below depends on it, so it has to run even
+  # under --check - otherwise a check run reports changes it would not make.
+  check_mode: false
+
+- name: Install the storage packages
+  when:
+    - downstream_install_storage_prereqs | bool
+    - downstream_storage_rpm.rc != 0
+  block:
+    # The guard above is what keeps this idempotent. transactional-update
+    # happily builds a fresh snapshot for an already-installed package, so an
+    # unguarded run would add one on every run of the configure stage.
+    - name: Install into a new snapshot (transactional)
+      ansible.builtin.command:
+        cmd: >-
+          transactional-update -n --no-selfupdate pkg install
+          {{ downstream_storage_packages | join(' ') }}
+      when: transactional | default(false) | bool
+      changed_when: true
+
+    - name: Install the packages (non-transactional)
+      ansible.builtin.package:
+        name: "{{ downstream_storage_packages }}"
+        state: present
+      when: not (transactional | default(false) | bool)
+
+    # Only the transactional path needs this: the packages are in a snapshot
+    # that is not running yet, and iscsid does not exist as a unit until the
+    # node has booted into it.
+    - name: Reboot into the new snapshot
+      when:
+        - transactional | default(false) | bool
+        - downstream_reboot_if_needed | bool
+      block:
+        - name: Reboot
+          ansible.builtin.reboot:
+
+        - name: Wait for system to come back online after reboot
+          ansible.builtin.wait_for_connection:
+            timeout: 300
+            delay: 15
+
+# Longhorn needs the daemon running, not just the binary on disk: its
+# environment check runs `iscsiadm --version` in the host namespace, and
+# attaching a volume then needs iscsid to answer. It loads the iscsi_tcp
+# transport module itself, so there is nothing to modprobe here. Enabling it
+# is persistent on a transactional node too, because /etc is a writable
+# overlay.
+#
+# Three cases where the unit is present and this can run: a non-transactional
+# node, a node that already had the packages, or a transactional node that
+# just rebooted into them. The one case left out is a transactional node where
+# the packages were installed but downstream_reboot_if_needed is false - there
+# the unit genuinely does not exist yet, so the next task says so.
+- name: Enable iscsid
+  ansible.builtin.systemd_service:
+    name: iscsid
+    state: started
+    enabled: true
+  when:
+    - downstream_install_storage_prereqs | bool
+    # Under --check the install above only pretends to run, so on a node that
+    # does not have the packages yet the unit does not exist and this would
+    # fail a dry run that a real run would pass.
+    - not (ansible_check_mode and downstream_storage_rpm.rc != 0)
+    - >-
+      not (transactional | default(false) | bool)
+      or downstream_storage_rpm.rc == 0
+      or (downstream_reboot_if_needed | bool)
+
+- name: Report that the storage packages are staged but not active
+  ansible.builtin.debug:
+    msg: >-
+      {{ downstream_storage_packages | join(', ') }} are staged in a new
+      snapshot on {{ inventory_hostname }} but not running, because
+      downstream_reboot_if_needed is false. Longhorn will not work until this
+      node is rebooted and iscsid is enabled.
+  when:
+    - downstream_install_storage_prereqs | bool
+    - transactional | default(false) | bool
+    - downstream_storage_rpm.rc != 0
+    - not (downstream_reboot_if_needed | bool)

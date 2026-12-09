@@ -1,0 +1,101 @@
+---
+# Readiness check for the mlm component's `synced` stage: succeeds once every
+# channel with a repository has finished its first sync, and fails otherwise.
+# The tool re-runs it (retry in component.yaml) until it passes, so it is a
+# single quick pass with no waiting of its own.
+#
+# A channel counts as synced when channel.software.getDetails reports a
+# yumrepo_last_sync time. Channels without a content source (none are
+# created here) have nothing to sync and are ignored.
+- name: Check that the initial repository sync has finished
+  hosts: mlm_server
+  become: false
+  gather_facts: false
+
+  vars:
+    mlm_credentials_file: "{{ demo_work_dir | default(playbook_dir) }}/mlm-credentials.txt"
+    mlm_admin_login: admin
+    mlm_api_validate_certs: true
+
+  tasks:
+    - name: Gather the host name
+      ansible.builtin.setup:
+        gather_subset: [min]
+
+    - name: Read the MLM admin password
+      ansible.builtin.set_fact:
+        admin_password: "{{ lookup('file', mlm_credentials_file) | regex_search('Admin Password: (.+)', '\\1') | first }}"
+        mlm_api_url: "https://{{ ansible_facts['fqdn'] }}/rhn/manager/api"
+      no_log: true
+
+    - name: Log in to the MLM API
+      ansible.builtin.uri:
+        url: "{{ mlm_api_url }}/auth/login"
+        method: POST
+        body_format: json
+        body:
+          login: "{{ mlm_admin_login }}"
+          password: "{{ admin_password }}"
+        validate_certs: "{{ mlm_api_validate_certs }}"
+      register: mlm_session
+      failed_when: not (mlm_session.json.success | default(false))
+      no_log: true
+
+    - name: List the software channels
+      ansible.builtin.uri:
+        url: "{{ mlm_api_url }}/channel/listSoftwareChannels"
+        headers:
+          Cookie: "{{ mlm_session.cookies_string }}"
+        validate_certs: "{{ mlm_api_validate_certs }}"
+      register: mlm_channels
+      failed_when: not (mlm_channels.json.success | default(false))
+
+    - name: Read each channel's sync details
+      ansible.builtin.uri:
+        url: "{{ mlm_api_url }}/channel/software/getDetails?channelLabel={{ item | urlencode }}"
+        headers:
+          Cookie: "{{ mlm_session.cookies_string }}"
+        validate_certs: "{{ mlm_api_validate_certs }}"
+      loop: "{{ mlm_channels.json.result | map(attribute='label') | list }}"
+      register: mlm_details
+      failed_when: not (mlm_details.json.success | default(false))
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Log out of the MLM API
+      ansible.builtin.uri:
+        url: "{{ mlm_api_url }}/auth/logout"
+        method: POST
+        headers:
+          Cookie: "{{ mlm_session.cookies_string }}"
+        validate_certs: "{{ mlm_api_validate_certs }}"
+      failed_when: false
+
+    # Set first: when every channel has synced the loop below adds nothing,
+    # and the assert's fail_msg is still templated (ansible-core resolves it
+    # even on success), so an unset list failed the one attempt that should
+    # pass.
+    - name: Start with no unsynced channels
+      ansible.builtin.set_fact:
+        unsynced: []
+
+    - name: Find the channels that have not synced
+      ansible.builtin.set_fact:
+        unsynced: "{{ unsynced + [item.label] }}"
+      loop: "{{ mlm_details.results | map(attribute='json.result') | list }}"
+      loop_control:
+        label: "{{ item.label }}"
+      when:
+        - item.yumrepo_last_sync is not defined
+        - item.contentSources is not defined or (item.contentSources | length > 0)
+
+    - name: Fail while any channel is still unsynced
+      ansible.builtin.assert:
+        that:
+          - mlm_channels.json.result | length > 0
+          - unsynced | default([]) | length == 0
+        fail_msg: >-
+          {{ 'No channels yet.' if (mlm_channels.json.result | length == 0) else
+             (unsynced | length | string) ~ ' of ' ~ (mlm_channels.json.result | length | string) ~
+             ' channels not synced yet: ' ~ (unsynced | join(', ')) }}
+        success_msg: "All {{ mlm_channels.json.result | length }} channels have synced."

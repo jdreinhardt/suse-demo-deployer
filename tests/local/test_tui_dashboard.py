@@ -1,0 +1,272 @@
+"""The environment screen, driven headless with Textual's Pilot: real runs on
+the toy components through operations.py, followed live through on_status."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+from textual.widgets import Button, Checkbox, DataTable, RichLog
+
+from suse_demo.tui.app import DemoApp
+from suse_demo.tui.environment import EnvironmentScreen
+from suse_demo.tui.modals import Confirm, TrustReview
+
+
+def dashboard(env: str = "t1") -> DemoApp:
+    return DemoApp(start="environment", env_name=env, envs=Path("envs"))
+
+
+def states(screen: EnvironmentScreen) -> dict[str, str]:
+    table = screen.query_one("#stages", DataTable)
+    return {str(key.value): str(table.get_row(key)[1]) for key in table.rows}
+
+
+def log(screen: EnvironmentScreen) -> str:
+    return "\n".join(screen.transcript)
+
+
+async def until(pilot, condition, timeout: float = 60) -> None:
+    """Lets the app run until condition() holds."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not condition():
+        assert loop.time() < deadline, "timed out"
+        await pilot.pause(0.1)
+
+
+async def start(pilot, action: str, skip_checks: bool = True) -> EnvironmentScreen:
+    screen = pilot.app.screen
+    await until(pilot, lambda: screen.env is not None)
+    screen.query_one("#skip-checks", Checkbox).value = skip_checks  # the AWS checks would leave the local tier
+    screen.query_one(f"#{action}", Button).press()
+    await pilot.pause()
+    return screen
+
+
+def shown_text(widget) -> str:
+    """What a Static shows, as plain text, whatever renderable it holds."""
+    import io
+
+    from rich.console import Console
+
+    console = Console(width=200, file=io.StringIO(), record=True)
+    console.print(widget.content)
+    return console.export_text()
+
+
+async def test_up_shows_each_stage_live_then_the_outputs(project, monkeypatch):
+    project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    seen: list[tuple[str, str]] = []
+    shown = EnvironmentScreen.stage_changed
+
+    def stage_changed(self, stage_id, entry):
+        shown(self, stage_id, entry)
+        seen.append((stage_id, states(self)[stage_id]))  # as the table shows it, on the app's thread
+
+    monkeypatch.setattr(EnvironmentScreen, "stage_changed", stage_changed)
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        await until(pilot, lambda: app.screen.env is not None)
+        assert set(states(app.screen).values()) == {"pending"}
+        screen = await start(pilot, "up")
+        await until(pilot, lambda: screen.running is None)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        final = states(screen)
+        outputs = screen.outputs
+    assert final == {"toy-net.vpc": "done", "toy-app.prepare": "done", "toy-app.configure": "done", "toy-app.check": "skipped"}
+    assert seen == [
+        ("toy-net.vpc", "running"),
+        ("toy-net.vpc", "done"),
+        ("toy-app.prepare", "running"),
+        ("toy-app.prepare", "done"),
+        ("toy-app.configure", "running"),
+        ("toy-app.configure", "done"),
+        ("toy-app.check", "skipped"),
+    ]
+    assert "/" in outputs["toy-app"]["show"]["Seen CIDR"]  # toy-net's cidr, passed on
+    assert [h["host"] for h in outputs["toy-app"]["hosts"]] == ["toy"]
+    assert project.states() == final
+
+
+async def test_a_failure_is_shown_and_up_resumes(project):
+    project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    project.fail_flag.touch()
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await start(pilot, "up")
+        await until(pilot, lambda: screen.running is None)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert states(screen)["toy-app.prepare"] == "failed"
+        assert states(screen)["toy-net.vpc"] == "done"
+        assert "toy-app.prepare" in log(screen)
+        project.fail_flag.unlink()
+        screen.query_one("#up", Button).press()
+        await pilot.pause()
+        await until(pilot, lambda: screen.running is None)
+        await app.workers.wait_for_complete()
+        assert states(screen)["toy-app.configure"] == "done"
+
+
+async def test_stop_leaves_the_stage_interrupted(project):
+    spec = project.component_yaml("toy-app")
+    spec["stages"]["check"]["retry"] = {"timeout": "5m", "interval": "1s"}
+    project.write_component_yaml("toy-app", spec)
+    project.env({"toy-net": {"src": "toy-net"}, "toy-app": {"src": "toy-app", "url": "http://127.0.0.1:9/"}})
+    project.demo("trust", "-e", "t1", "-y")
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await start(pilot, "up")
+        await until(pilot, lambda: states(screen)["toy-app.check"] == "running")
+        assert not screen.query_one("#stop", Button).disabled
+        screen.query_one("#stop", Button).press()
+        await until(pilot, lambda: screen.running is None, timeout=30)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert states(screen)["toy-app.check"] == "interrupted"
+    assert project.states()["toy-app.check"] == "interrupted"
+    assert not (project.build() / "lock").exists()  # released, so a terminal run may start
+
+
+async def test_down_asks_first_and_cancelling_touches_nothing(project):
+    project.env()
+    project.trusted_up()
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await start(pilot, "down")
+        await until(pilot, lambda: isinstance(app.screen, Confirm))
+        assert "Destroy toy-app, toy-net in t1 (us-east-2)?" in app.screen.question
+        app.screen.query_one("#no", Button).press()
+        await until(pilot, lambda: screen.running is None)
+        assert project.states()["toy-net.vpc"] == "done"
+
+        screen.query_one("#down", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, Confirm))
+        app.screen.query_one("#yes", Button).press()
+        await until(pilot, lambda: screen.running is None)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert set(states(screen).values()) == {"pending"}
+    assert project.states() == {}
+
+
+async def test_an_untrusted_component_is_reviewed_before_up(project):
+    project.env()
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await start(pilot, "up")
+        await until(pilot, lambda: isinstance(app.screen, TrustReview))
+        assert app.screen.name_ in ("toy-net", "toy-app")
+        app.screen.query_one("#no", Button).press()
+        await until(pilot, lambda: screen.running is None)
+        await app.workers.wait_for_complete()
+        assert "not trusted" in log(screen)
+    assert project.states() == {}  # nothing ran
+
+
+async def test_validate_reports_into_the_log(project):
+    project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = await start(pilot, "validate")
+        await until(pilot, lambda: screen.running is None)
+        await app.workers.wait_for_complete()
+        assert screen.query_one("#log", RichLog).lines
+        assert "validate t1" in log(screen)
+
+
+async def test_without_aws_it_still_shows_the_plan(project):
+    """An s3-backed environment while AWS cannot be reached (here: every boto3
+    client fails, as the local tier makes it): the stages and what each waits
+    for, from the file; progress unknown until a copy of it is cached here."""
+    project.env(state={"backend": "s3", "config": {"bucket": "a-bucket"}})
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await until(pilot, lambda: screen.env is not None)
+        assert states(screen) == dict.fromkeys(["toy-net.vpc", "toy-app.prepare", "toy-app.configure", "toy-app.check"], "unknown")
+        table = screen.query_one("#stages", DataTable)
+        assert str(table.get_row("toy-app.prepare")[2]) == "toy-net.vpc"  # waits for
+        summary = str(screen.query_one("#env-summary").render())
+        assert "AWS could not be reached" in summary and "Progress unknown" in summary
+
+        cache = project.build() / "status.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text('{"stages": {"toy-net.vpc": {"state": "done"}}, "updated": "2026-12-01T10:00:00"}')
+        screen.action_refresh()
+        await until(pilot, lambda: states(screen)["toy-net.vpc"] == "done")
+        assert states(screen)["toy-app.prepare"] == "pending"
+        assert "last copy, from 2026-12-01 10:00" in str(screen.query_one("#env-summary").render())
+
+
+async def test_a_switched_off_component_s_stages_are_not_listed(project):
+    """Its stages would only ever say "disabled"; the summary names it instead.
+    Stages it ran before it was switched off stay, since down still undoes them."""
+    project.env({"toy-net": {"src": "toy-net"}, "toy-app": {"src": "toy-app", "enabled": False}})
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await until(pilot, lambda: screen.env is not None)
+        assert list(states(screen)) == ["toy-net.vpc"]
+        assert "switched off: toy-app" in str(screen.query_one("#env-summary").render())
+
+        cache = project.build() / "status.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text('{"stages": {"toy-app.prepare": {"state": "done"}}}')
+        screen.action_refresh()
+        await until(pilot, lambda: "toy-app.prepare" in states(screen))
+        assert states(screen)["toy-app.prepare"] == "done"
+
+
+async def test_home_shows_each_environment_s_status_and_starts_up(project, monkeypatch):
+    """The status column and the highlighted environment's stages come from
+    the progress (here the cached copy); Up opens that environment's screen
+    and starts there."""
+    from suse_demo import operations
+    from suse_demo.tui.home import Home
+
+    up = operations.up
+    monkeypatch.setattr(operations, "up", lambda *a, **k: up(*a, **{**k, "skip_checks": True}))  # the AWS checks would leave the local tier
+    project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    cache = project.build() / "status.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text('{"stages": {"toy-net.vpc": {"state": "done"}}, "updated": "2026-12-01T10:00:00"}')
+    app = DemoApp(start="home", envs=Path("envs"))
+    async with app.run_test(size=(160, 50)) as pilot:
+        home = app.screen
+        await until(pilot, lambda: home.rows)
+        table = home.query_one("#envs", DataTable)
+        assert str(table.get_row_at(0)[1]) == "partly up (1 of 4 stages)"
+        detail = shown_text(home.query_one("#env-stages"))
+        assert "toy-net" in detail and "● vpc" in detail and "● prepare" in detail
+
+        home.query_one("#up", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, EnvironmentScreen) and app.screen.running == "up")
+        screen = app.screen
+        await until(pilot, lambda: screen.running is None)
+        assert "t1 is up" in log(screen)
+        await pilot.press("escape")
+        await until(pilot, lambda: isinstance(app.screen, Home) and str(table.get_row_at(0)[1]) == "up")
+
+
+async def test_down_waits_for_something_deployed_and_back_leaves(project):
+    project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await until(pilot, lambda: screen.env is not None)
+        assert screen.query_one("#down", Button).disabled  # nothing is up
+        screen.action_down()
+        assert screen.running is None
+        await start(pilot, "up")
+        await until(pilot, lambda: screen.running is None and not screen.query_one("#down", Button).disabled)
+        screen.query_one("#back", Button).press()
+        await pilot.pause()
+    assert not app.is_running  # back from the only screen leaves

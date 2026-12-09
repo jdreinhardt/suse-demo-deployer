@@ -1,0 +1,27 @@
+# A stand-in for networking: OpenTofu with only terraform_data, so it needs
+# no provider and runs offline with the local backend.
+name: toy-net
+version: 1.0.0
+description: Toy network for the local tests
+
+inputs:
+  cidr:
+    type: string
+    default: 10.0.0.0/16
+
+secrets:
+  token:
+    description: Passed to the module, which must not write it to a file
+
+stages:
+  vpc:
+    description: Toy VPC
+    action:
+      terraform:
+        module: terraform
+        vars:
+          cidr: ${{ inputs.cidr }}
+          token: ${{ secrets.token }}
+
+show:
+  VPC: ${{ stages.vpc.outputs.vpc_id }}

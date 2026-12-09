@@ -1,0 +1,45 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Wait until every cluster is Ready with all of its nodes.
+#
+# status.ready on the provisioning Cluster turns true as soon as the first
+# control plane node is up, so on a 3-node cluster it is true with one node
+# joined. A cluster only counts here once its CAPI Machines are all Running,
+# one per declared node, and the management cluster reports Ready=True.
+
+- name: Wait for the downstream clusters to be Ready
+  run_once: true
+  delegate_to: "{{ groups['rancher_server'][0] }}"
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      pending=""
+      for spec in {{ rancher_downstream_clusters | map(attribute='name') | zip(rancher_downstream_clusters | map(attribute='nodes') | map('length')) | map('join', ':') | map('quote') | join(' ') }}; do
+        c=${spec%%:*}
+        want=${spec##*:}
+        ready=$(kubectl get clusters.provisioning.cattle.io "$c" -n fleet-default \
+                  -o jsonpath='{.status.ready}' 2>/dev/null || true)
+        id=$(kubectl get clusters.provisioning.cattle.io "$c" -n fleet-default \
+               -o jsonpath='{.status.clusterName}' 2>/dev/null || true)
+        running=$(kubectl get machines.cluster.x-k8s.io -n fleet-default \
+                    -l "cluster.x-k8s.io/cluster-name=$c" \
+                    -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' 2>/dev/null \
+                    | grep -cx Running || true)
+        mgmt=""
+        [ -n "$id" ] && mgmt=$(kubectl get clusters.management.cattle.io "$id" \
+             -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+        if [ "$ready" != "true" ] || [ "$running" != "$want" ] || [ "$mgmt" != "True" ]; then
+          pending="$pending $c($running/$want)"
+        fi
+      done
+      [ -z "$pending" ] || { echo "still provisioning:$pending" >&2; exit 1; }
+      echo "all clusters Ready"
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ rancher_server_kubeconfig }}"
+    PATH: "{{ rancher_server_bin_path }}"
+  register: downstream_ready
+  until: downstream_ready is not failed
+  retries: "{{ (downstream_ready_timeout | int / 15) | int }}"
+  delay: 15
+  changed_when: false

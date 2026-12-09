@@ -1,0 +1,28 @@
+#SPDX-License-Identifier: MIT-0
+---
+# tasks file for rancher-downstream
+
+- name: Validate required variables
+  ansible.builtin.assert:
+    that:
+      - rancher_downstream_clusters is defined
+      - rancher_downstream_clusters | length > 0
+      - rancher_cluster_name is defined
+      - rancher_cluster_distro in ["k3s", "rke2"]
+      - groups["rancher_server"] | default([]) | length == 1
+    fail_msg: >
+      This role expects the Terraform-generated inventory: a single host in
+      the rancher_server group, rancher_downstream_clusters as a group var for
+      'all', and rancher_cluster_name / rancher_cluster_distro on each node's
+      own group. Only k3s and rke2 are Rancher-provisionable this way - a
+      hosted provider such as EKS is a different cluster type entirely.
+    quiet: true
+
+- ansible.builtin.import_tasks: prerequisites.yml
+# Before clusters.yml on purpose: it can reboot a transactional node, which is
+# free while the nodes are still empty and expensive once they are etcd members.
+- ansible.builtin.import_tasks: storage.yml
+- ansible.builtin.import_tasks: clusters.yml
+- ansible.builtin.import_tasks: register.yml
+- ansible.builtin.import_tasks: wait.yml
+- ansible.builtin.import_tasks: longhorn.yml

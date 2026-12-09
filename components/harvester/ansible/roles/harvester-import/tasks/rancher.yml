@@ -1,0 +1,221 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Everything here runs on the Rancher server, against its local cluster. It is
+# the API equivalent of Virtualization Management -> Import Existing: a cluster
+# record, the registration token that record publishes a manifest URL for, and
+# the CA that Harvester has to trust before it can fetch that URL.
+
+# An imported cluster, not a provisioned one: no rkeConfig at all, so Rancher
+# creates nothing and waits to be registered with. The provider label is what
+# puts it under Virtualization Management rather than in the ordinary cluster
+# list.
+- name: Create the Harvester import record
+  ansible.builtin.command:
+    cmd: kubectl apply -f -
+    stdin: |
+      apiVersion: provisioning.cattle.io/v1
+      kind: Cluster
+      metadata:
+        name: {{ harvester_cluster_name }}
+        namespace: fleet-default
+        labels:
+          provider.cattle.io: harvester
+        annotations:
+          field.cattle.io/description: "{{ harvester_cluster_description }}"
+      spec:
+        agentEnvVars: []
+  environment: &kube_env
+    KUBECONFIG: "{{ rancher_server_kubeconfig }}"
+    PATH: "{{ rancher_server_bin_path }}"
+  changed_when: true
+
+# Rancher assigns the cluster ID (c-m-xxxxx) asynchronously, and it is the
+# namespace the registration token has to go in, so nothing can proceed until
+# it exists.
+- name: Wait for Rancher to assign the cluster ID
+  ansible.builtin.command:
+    cmd: >-
+      kubectl get clusters.provisioning.cattle.io {{ harvester_cluster_name }}
+      -n fleet-default -o jsonpath={.status.clusterName}
+  environment: *kube_env
+  register: harvester_cluster_id_result
+  until: harvester_cluster_id_result.stdout | trim | length > 0
+  retries: "{{ (harvester_import_timeout | int / 10) | int }}"
+  delay: 10
+  changed_when: false
+
+- name: Note the cluster ID
+  ansible.builtin.set_fact:
+    harvester_cluster_id: "{{ harvester_cluster_id_result.stdout | trim }}"
+
+- name: Create the cluster registration token
+  ansible.builtin.command:
+    cmd: kubectl apply -f -
+    stdin: |
+      apiVersion: management.cattle.io/v3
+      kind: ClusterRegistrationToken
+      metadata:
+        name: default-token
+        namespace: {{ harvester_cluster_id }}
+      spec:
+        clusterName: {{ harvester_cluster_id }}
+  environment: *kube_env
+  changed_when: true
+
+# The manifest URL carries the registration token in the path, so it is a
+# secret: anything holding it can register a cluster. Hence no_log here and on
+# the tasks that use it.
+#
+# What comes back from .status.manifestUrl is a TEMPLATE, not a usable URL:
+#
+#   https://rancher.suse.demo/v3/import/{token}_c-m-2rgqz2l5.yaml
+#
+# Rancher substitutes {token} in its own v3 API layer when the object is served
+# over /v3/clusterregistrationtokens; the stored custom resource keeps the
+# placeholder, and .status.token reads back EMPTY over the Kubernetes API
+# because the value was moved into a secret. Handing the template to Harvester
+# gets exactly one symptom, from Harvester rather than from here: "failed to
+# get from the registration URL: cluster not found or invalid token".
+- name: Wait for the registration manifest URL
+  ansible.builtin.command:
+    cmd: >-
+      kubectl get clusterregistrationtokens.management.cattle.io default-token
+      -n {{ harvester_cluster_id }} -o jsonpath={.status.manifestUrl}
+  environment: *kube_env
+  register: harvester_manifest_result
+  until: harvester_manifest_result.stdout is match('^https://')
+  retries: "{{ (harvester_import_timeout | int / 10) | int }}"
+  delay: 10
+  changed_when: false
+  no_log: true
+
+# .status.token first, for a Rancher that still populates it, then the secret
+# Rancher's secret migration moved it to - named crt-token- plus the token
+# object's name, in the cluster's own namespace.
+#
+# Two plain commands rather than one shell script with an if. Every
+# continuation line below sits at the SAME indentation as the first, which in a
+# folded block scalar is what makes YAML join them with spaces; a line indented
+# further is kept verbatim, newline and all. A stray newline inside $( ) is a
+# command separator, and `kubectl -n <ns>` with no verb prints its help to
+# stdout - so the bug that produces is a captured page of usage text that
+# passes a "did I get something" check and then goes into a URL.
+- name: Read the registration token from the token object
+  ansible.builtin.command:
+    cmd: >-
+      kubectl -n {{ harvester_cluster_id }}
+      get clusterregistrationtokens.management.cattle.io default-token
+      -o jsonpath={.status.token}
+  environment: *kube_env
+  register: harvester_token_object
+  changed_when: false
+  no_log: true
+
+- name: Read the registration token from its secret
+  ansible.builtin.command:
+    cmd: >-
+      kubectl -n {{ harvester_cluster_id }}
+      get secret crt-token-default-token
+      -o jsonpath={.data.token}
+  environment: *kube_env
+  register: harvester_token_secret
+  until: harvester_token_secret.stdout | trim | length > 0
+  retries: "{{ (harvester_import_timeout | int / 10) | int }}"
+  delay: 10
+  when: harvester_token_object.stdout | trim | length == 0
+  changed_when: false
+  no_log: true
+
+- name: Note the registration URL
+  vars:
+    harvester_registration_token: >-
+      {{ harvester_token_object.stdout | trim
+      if harvester_token_object.stdout | trim | length > 0
+      else harvester_token_secret.stdout | trim | b64decode }}
+  ansible.builtin.set_fact:
+    harvester_registration_url: >-
+      {{ harvester_manifest_result.stdout | trim
+      | replace('{token}', harvester_registration_token | trim) }}
+  no_log: true
+
+# The token is a credential, so it is never logged - but a credential that is
+# silently the wrong SHAPE is what cost this role two runs. This prints
+# everything except the token itself, which is enough to see a template that
+# was never substituted or a value that is not a single opaque word.
+- name: Report the registration URL shape
+  ansible.builtin.debug:
+    msg: >-
+      Registration URL
+      {{ harvester_registration_url
+         | regex_replace('/v3/import/[^_/]*_', '/v3/import/<token>_') }}
+      (token is {{ harvester_registration_url
+                   | regex_replace('^.*/v3/import/', '')
+                   | regex_replace('_.*$', '') | length }} characters)
+
+# Fetch it before handing it over. Harvester reports a bad URL as its own
+# registration error minutes later, on the far side of the import, where it
+# looks like a Harvester problem; this fails here instead, naming the cause.
+# validate_certs is off for the same reason as the /cacerts fetch below: this
+# is the server whose CA is being collected.
+- name: Check Rancher serves the registration manifest
+  ansible.builtin.uri:
+    url: "{{ harvester_registration_url }}"
+    validate_certs: false
+    return_content: false
+  register: harvester_manifest_probe
+  until: harvester_manifest_probe.status == 200
+  retries: 10
+  delay: 6
+  failed_when: false
+  changed_when: false
+  no_log: true
+
+- name: Fail if the registration manifest is not served
+  ansible.builtin.fail:
+    msg: >-
+      Rancher did not serve the cluster registration manifest for
+      {{ harvester_cluster_id }} (HTTP
+      {{ harvester_manifest_probe.status | default('no response') }}).
+      Harvester would report this as "cluster not found or invalid token".
+      The URL is .status.manifestUrl with {token} replaced by the value in the
+      crt-token-default-token secret in namespace {{ harvester_cluster_id }} -
+      check that secret exists and holds a token key.
+  when: harvester_manifest_probe.status | default(0) != 200
+
+# Harvester v1.8 and later validate the server certificate when they fetch that
+# URL - the fix for CVE-2025-71261 - so against Rancher's own generated CA the
+# registration fails unless Harvester is given the CA first. /cacerts is the
+# same unauthenticated endpoint Rancher's own agents read it from, and it
+# answers empty when Rancher has a publicly trusted certificate.
+#
+# Fetched on the Rancher host rather than the controller: with a private
+# Route53 hostname the controller cannot resolve it at all. validate_certs is
+# off because the certificate being fetched is the one that would validate it.
+- name: Fetch Rancher's CA certificate
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/cacerts"
+    validate_certs: false
+    return_content: true
+  register: harvester_rancher_cacerts
+  when:
+    - harvester_trust_rancher_ca | bool
+    - rancher_tls_source | default('rancher') != 'letsEncrypt'
+  become: false
+  failed_when: false
+
+- name: Note Rancher's CA certificate
+  ansible.builtin.set_fact:
+    harvester_rancher_ca: "{{ harvester_rancher_cacerts.content | default('') | trim }}"
+
+- name: Report how Harvester will trust Rancher
+  ansible.builtin.debug:
+    msg: >-
+      {{
+        "Rancher has a publicly trusted certificate; Harvester needs no extra CA."
+        if harvester_rancher_ca | length == 0
+        else "Collected Rancher's CA (" ~ harvester_rancher_ca | length ~ " bytes); it will be set in Harvester's additional-ca before registering."
+      }}
+
+- name: Install the Harvester UI extension
+  ansible.builtin.include_tasks: extension.yml
+  when: harvester_install_ui_extension | bool

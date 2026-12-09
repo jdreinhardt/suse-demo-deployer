@@ -1,0 +1,46 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Post-install API tidy-up, so the demo opens straight onto Cluster Management
+# rather than onto the first-login wizard.
+
+- name: Log in to the Rancher API
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3-public/localProviders/local?action=login"
+    method: POST
+    body_format: json
+    body:
+      username: "{{ rancher_admin_user }}"
+      password: "{{ rancher_password }}"
+      responseType: json
+    validate_certs: "{{ rancher_tls_source == 'letsEncrypt' }}"
+    status_code: 201
+  register: rancher_login
+  # On the Rancher host, for the same reason as the /ping check: a private
+  # hostname does not resolve on the Ansible controller.
+  become: false
+  no_log: true
+  # Rancher answers /ping before the local auth provider is ready to issue a
+  # token, so this is the step that actually waits out the start-up.
+  until: rancher_login.status == 201
+  retries: 30
+  delay: 10
+
+- name: Dismiss the first-login wizard and the telemetry prompt
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/v3/settings/{{ item.name }}"
+    method: PUT
+    body_format: json
+    body:
+      name: "{{ item.name }}"
+      value: "{{ item.value }}"
+    headers:
+      Authorization: "Bearer {{ rancher_login.json.token }}"
+    validate_certs: "{{ rancher_tls_source == 'letsEncrypt' }}"
+  loop:
+    - { name: first-login, value: "false" }
+    - { name: telemetry-opt, value: "out" }
+  when: rancher_skip_first_login | bool
+  become: false
+  no_log: true
+  # Cosmetic: a demo whose settings call failed is still a working Rancher.
+  failed_when: false

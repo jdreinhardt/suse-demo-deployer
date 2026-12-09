@@ -1,0 +1,56 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Run this node's cluster registration command. Every node gets all three
+# roles, so each cluster's nodes form their own etcd quorum.
+
+- name: Check whether this node is already registered
+  ansible.builtin.command:
+    cmd: systemctl is-active rancher-system-agent
+  register: agent_active
+  changed_when: false
+  # The unit does not exist until the registration command installs it, and
+  # 'is-active' exits non-zero for both "not running" and "no such unit".
+  failed_when: false
+
+- name: Register with {{ rancher_cluster_name }}
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      {{ downstream_registration_commands[rancher_cluster_name] }} \
+        {{ downstream_node_roles }} \
+        --node-name {{ inventory_hostname | quote }}
+    executable: /bin/bash
+  when: agent_active.stdout | trim != "active"
+  changed_when: true
+  # The command carries the cluster token.
+  no_log: true
+
+- name: Confirm the agent is running
+  ansible.builtin.systemd_service:
+    name: rancher-system-agent
+    state: started
+    enabled: true
+
+# The agent, not this role, installs K3s or RKE2 - so the install method is
+# Rancher's choice and cannot be set from the cluster record the way
+# INSTALL_RKE2_METHOD can be for the Rancher server's own RKE2. On a
+# transactional image that means whatever it staged needs a reboot before it
+# is active and persistent, which is why SLE Micro is the less-travelled
+# choice for downstream nodes.
+- name: Check if reboot required
+  ansible.builtin.stat:
+    path: /run/reboot-needed
+  register: node_reboot_needed
+
+- name: Reboot to activate the staged install
+  when:
+    - node_reboot_needed.stat.exists
+    - downstream_reboot_if_needed | bool
+  block:
+    - name: Reboot
+      ansible.builtin.reboot:
+
+    - name: Wait for system to come back online after reboot
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+        delay: 15

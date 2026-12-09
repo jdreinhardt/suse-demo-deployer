@@ -1,0 +1,19 @@
+---
+# Removes Liz from the Rancher server. Best-effort: skipped when Rancher is
+# already gone.
+- name: Uninstall Liz
+  hosts: rancher_server
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Uninstall the agent and the extension
+      ansible.builtin.command:
+        cmd: helm uninstall {{ item.release }} --namespace {{ item.namespace }} --ignore-not-found --wait
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+        PATH: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+      loop:
+        - { release: rancher-ai-agent, namespace: cattle-ai-agent-system }
+        - { release: rancher-ai-ui, namespace: cattle-ui-plugin-system }
+      changed_when: true

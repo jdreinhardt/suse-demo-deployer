@@ -1,0 +1,54 @@
+#SPDX-License-Identifier: MIT-0
+---
+# tasks file for mlm-server
+
+- name: Validate required variables
+  ansible.builtin.assert:
+    that:
+      - data_disk_size is defined
+      - db_disk_size is defined
+      - db_disk_enabled is defined
+      - data_disk_size is match("^\d+G$")
+      - db_disk_size is match("^\d+G$")
+    fail_msg: >
+      Required variables missing. This role expects that
+      - data_disk_size (string)
+      - db_disk_size (string)
+      - db_disk_enabled (bool)
+      are defined variables passed via --extra-vars. Sizes
+      should be defined with scale, ie '150G'
+    quiet: true
+
+- name: Capture host details
+  ansible.builtin.set_fact:
+    host_fqdn: "{{ ansible_facts['fqdn'] }}"
+    host_ip: "{{ ansible_host }}"
+
+- ansible.builtin.import_tasks: prerequisites.yml
+- ansible.builtin.import_tasks: volumes.yml
+- ansible.builtin.import_tasks: install.yml
+
+- ansible.builtin.import_tasks: setup.yml
+  when: mlm_setup_enabled | bool
+
+- name: Results
+  ansible.builtin.debug:
+    msg: >-
+      {{ ["Multi-Linux Manager is now deployed and set up.",
+          "",
+          "MLM URL: https://" ~ host_fqdn,
+          "MLM Admin Login: " ~ mlm_admin_login,
+          "MLM Admin Password: " ~ admin_password,
+          "SSL Cert Password: " ~ ssl_password,
+          "",
+          "/etc/hosts",
+          host_ip ~ "  " ~ host_fqdn]
+         + (["",
+             "Channels enabled (" ~ (mlm_enabled_channels | length) ~ "):"]
+            + mlm_enabled_channels
+            + ["",
+               "Their initial sync is running in the background on the server.",
+               "Track it under Admin > Setup Wizard > Products, or with",
+               "'mgrctl exec -- tail -f /var/log/rhn/reposync/*.log'."]
+            if mlm_enabled_channels | default([]) | length > 0 else []) }}
+  no_log: false

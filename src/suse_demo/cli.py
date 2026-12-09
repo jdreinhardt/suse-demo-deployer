@@ -1,0 +1,732 @@
+"""The `suse-demo` command."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import sys
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import click
+import yaml
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+from rich.console import Console
+from rich.markup import escape
+from rich.table import Table
+
+from . import __version__, aws, graph, migrate, operations, paths, proc, trust
+from . import backend as backend_mod
+from . import hosts as hosts_mod
+from . import permissions as permissions_mod
+from . import schema as schema_mod
+from . import sources as sources_mod
+from .errors import DemoError, ValidationError
+from .model import Environment, load_component, suggestion_problems
+from .runner import Session, plan, show_graph
+
+console = Console()
+err = Console(stderr=True)
+
+ENV_OPTION = click.option(
+    "-e", "--env", "env_name", required=True, metavar="ENV", help="Environment: a name in envs/ or a path to a YAML file"
+)
+
+
+REPORT = operations.Reporter(console, err, click.confirm)
+
+
+def _load(env_name: str, check: bool = True, shared: bool = True, **kwargs) -> Environment:
+    return operations.load(REPORT, env_name, check=check, shared=shared, **kwargs)
+
+
+_require_trust = operations.require_trust
+_secrets_used_by_terraform = operations.secrets_used_by_terraform
+
+
+def _in_worker(fn: Callable[[], bool]) -> bool:
+    """Runs fn in a thread so Ctrl-C in the main thread can stop child processes cleanly."""
+    result: dict[str, object] = {}
+
+    def target() -> None:
+        try:
+            result["value"] = fn()
+        except BaseException as exc:
+            result["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    try:
+        while thread.is_alive():
+            thread.join(timeout=0.5)
+    except KeyboardInterrupt:
+        err.print("[yellow]Interrupted: stopping (tofu is given time to save state)…[/yellow]")
+        proc.cancel_all()
+        thread.join()
+        raise
+    if "error" in result:
+        raise result["error"]  # type: ignore[misc]
+    return bool(result.get("value"))
+
+
+def _preflight(env: Environment, secrets: set[str] | None = None, remote: bool = False, only: set[str] | None = None) -> None:
+    operations.preflight(REPORT, env, secrets, remote, only)
+
+
+@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+@click.version_option(__version__, prog_name="suse-demo")
+def cli() -> None:
+    """Deploys demo environments described by one YAML file each (envs/<name>.yaml)."""
+
+
+@cli.command()
+@ENV_OPTION
+@click.option("--offline", is_flag=True, help="Skip the checks that call AWS")
+@click.option("--principal", metavar="ARN", help="Check this IAM user's or role's permissions instead of your own")
+def validate(env_name: str, offline: bool, principal: str | None) -> None:
+    """Check the environment file, references, graph, local setup and AWS."""
+    if not operations.validate(REPORT, env_name, offline, principal):
+        sys.exit(1)
+
+
+@cli.command(name="plan")
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("--graph", "graph_only", is_flag=True, help="Only show which stages wait for which; touches nothing")
+def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool) -> None:
+    """tofu plan every terraform stage whose inputs exist."""
+    env = _load(env_name, shared=not graph_only)
+    if graph_only:
+        show_graph(graph.build(env, graph.with_dependencies(env, list(components) or list(env.enabled()))), console.print)
+        return
+    _require_trust(env, env_name, graph.with_dependencies(env, list(components)) if components else None)
+    _preflight(env, _secrets_used_by_terraform(env))
+    session = Session(env, console)
+    session.load_status()
+    try:
+        ok = _in_worker(lambda: plan(session, list(components)))
+    finally:
+        session.close()
+    if not ok:
+        sys.exit(1)
+
+
+@cli.command()
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("--until", metavar="COMPONENT.STAGE", help="Stop after this stage (and what it needs)")
+@click.option("--parallel", default=4, show_default=True, help="Stages run at once")
+@click.option("-v", "--verbose", is_flag=True, help="Stream tofu and ansible output")
+@click.option("--skip-checks", is_flag=True, help="Skip the AWS checks validate runs (key pair, quotas, images, state bucket)")
+def up(env_name: str, components: tuple[str, ...], until: str | None, parallel: int, verbose: bool, skip_checks: bool) -> None:
+    """Bring the environment (or COMPONENTS and what they need) up, resuming where it stopped."""
+    try:
+        ok, env = operations.up(REPORT, env_name, list(components), until, parallel, verbose, skip_checks)
+    except KeyboardInterrupt:
+        console.print("[yellow]Stopped. Run the same command again to resume.[/yellow]")
+        sys.exit(130)
+    if not ok:
+        console.print("[red]Failed.[/red] Fix the problem and run the same command again to resume.")
+        sys.exit(1)
+    console.print(f"[green]{env.name} is up.[/green] 'suse-demo outputs -e {env_name}' shows URLs and credentials.")
+
+
+@cli.command()
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("--cascade", is_flag=True, help="Also take down components that depend on COMPONENTS")
+@click.option("-y", "--yes", is_flag=True, help="Do not ask for confirmation")
+@click.option("-v", "--verbose", is_flag=True, help="Stream tofu and ansible output")
+def down(env_name: str, components: tuple[str, ...], cascade: bool, yes: bool, verbose: bool) -> None:
+    """Destroy the environment, or COMPONENTS, in reverse dependency order."""
+    try:
+        result = operations.down(REPORT, env_name, list(components), cascade, yes, verbose, run=_in_worker)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    if result is None:
+        sys.exit(1)
+    ok, names, env = result
+    if not ok:
+        sys.exit(1)
+    console.print(f"[green]Down: {', '.join(names)}.[/green] 'suse-demo sweep -e {env_name}' lists anything still tagged for {env.name}.")
+
+
+@cli.command()
+@ENV_OPTION
+def status(env_name: str) -> None:
+    """Show each stage's progress."""
+    env = _load(env_name, check=False)
+    session = Session(env, console)
+    session.load_status()
+    table = Table(box=None, pad_edge=False)
+    for column in ("stage", "state", "finished", "took", "note"):
+        table.add_column(column)
+    for row in operations.stage_rows(env, session.status):
+        style = operations.STATE_STYLES.get(row.state, "dim")
+        table.add_row(row.stage, f"[{style}]{row.state}[/]", row.finished, row.took, escape(row.note))
+    console.print(table)
+    session.close()
+
+
+HOST_HEADERS = {"host": "Host", "group": "Group", "public_ip": "Public IP", "private_ip": "Private IP", "fqdn": "FQDN", "user": "User"}
+
+
+def _show_value(value: str) -> None:
+    console.print(value, highlight=False, markup=False)
+
+
+def _print_component(name: str, data: dict) -> None:
+    console.rule(f"[bold]{name}")
+    for label, value in data["show"].items():
+        if "\n" in value:
+            console.print(f"[bold]{escape(label)}:[/bold]")
+            _show_value(value)
+        else:
+            console.print(f"[bold]{escape(label)}:[/bold] {escape(value)}", highlight=False)
+    if data["hosts"]:
+        columns = [c for c in hosts_mod.COLUMNS if any(row.get(c) for row in data["hosts"])]
+        table = Table(box=None, pad_edge=False, header_style="bold")
+        for column in columns:
+            table.add_column(HOST_HEADERS[column], overflow="fold")
+        for row in data["hosts"]:
+            table.add_row(*[escape(str(row.get(c) or "")) for c in columns])
+        console.print()
+        console.print(table)
+    for stage, values in data["outputs"].items():
+        console.print()
+        console.print(f"[bold cyan]{name}.{stage}[/bold cyan]")
+        for key, value in values.items():
+            if isinstance(value, (dict, list)) or (isinstance(value, str) and "\n" in value):
+                text = value if isinstance(value, str) else yaml.safe_dump(value, sort_keys=False, default_flow_style=False)
+                console.print(f"  [bold]{escape(key)}:[/bold]")
+                _show_value("\n".join("    " + line for line in text.rstrip().splitlines()))
+            else:
+                console.print(f"  [bold]{escape(key)}:[/bold] {escape(str(value))}", highlight=False)
+
+
+@cli.command()
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("--all", "show_all", is_flag=True, help="Also every stage output (sensitive ones are hidden)")
+@click.option("--json", "as_json", is_flag=True, help="Print everything as JSON, for scripts (implies --all)")
+def outputs(env_name: str, components: tuple[str, ...], show_all: bool, as_json: bool) -> None:
+    """Show URLs, credentials and hosts of what is deployed, for COMPONENTS or all."""
+    env = _load(env_name)
+    unknown = [c for c in components if c not in env.components]
+    if unknown:
+        raise DemoError(f"{', '.join(unknown)} not in {env.file}")
+    session = Session(env, console)
+    session.load_status()
+    names = [n for n in graph.with_dependencies(env, list(env.enabled())) if not components or n in components]
+    collected = {}
+    for name in names:
+        data = operations.component_outputs(session, name, show_all or as_json)
+        if data["show"] or data["hosts"] or data["outputs"]:
+            collected[name] = data
+    session.close()
+    if as_json:
+        click.echo(json.dumps(collected, indent=2, default=str))
+        return
+    if not collected:
+        console.print("Nothing deployed yet.")
+        return
+    for name, data in collected.items():
+        _print_component(name, data)
+
+
+@cli.command()
+@ENV_OPTION
+@click.option("--delete", is_flag=True, help="Delete what is found (asks first)")
+@click.option("-y", "--yes", is_flag=True, help="With --delete: do not ask for confirmation")
+def sweep(env_name: str, delete: bool, yes: bool) -> None:
+    """List AWS resources still tagged demo:env=<name>; --delete removes them."""
+    result = operations.sweep(REPORT, env_name, delete=delete, yes=yes, hint=f"'suse-demo sweep -e {env_name} --delete' deletes them, after asking.")
+    if result in ("declined", "none deletable", "partly"):
+        sys.exit(1)
+
+
+@cli.command(name="migrate-state")
+@ENV_OPTION
+@click.option("--to", "kind", required=True, type=click.Choice(backend_mod.SUPPORTED), help="Backend to move the state to")
+@click.option("--config", "pairs", multiple=True, metavar="KEY=VALUE", help="Target backend setting, e.g. bucket=NAME (repeatable)")
+@click.option("-y", "--yes", is_flag=True, help="Do not ask for confirmation")
+def migrate_state(env_name: str, kind: str, pairs: tuple[str, ...], yes: bool) -> None:
+    """Move the environment's state to another backend, and update its file."""
+    env = _load(env_name, check=False)
+    session = Session(env, console)
+    session.load_status()
+    target = migrate.target_state(kind, pairs)
+    migration = migrate.Migration(session, target, lambda line: console.print(line, highlight=False))
+    session.store.acquire("migrate-state")
+    try:
+        stages = migration.plan()
+        names = ", ".join(f"{c.name}.{s.name}" for c, s in stages) or "none"
+        console.print(f"State in {escape(migrate.describe(env.state))}: {names}", highlight=False)
+        if not yes and not click.confirm(
+            f"Copy it to {migrate.describe(target)} and point {env.file.name} there? The old state is kept as a backup."
+        ):
+            sys.exit(1)
+        counted: dict[str, int] = {}
+        _in_worker(lambda: bool(counted.setdefault("moved", migration.run())) or True)
+        moved = counted["moved"]
+    finally:
+        session.store.release()
+        session.close()
+    if migrate.rewrite_state_block(env.file, target):
+        console.print(f"[green]Moved {moved} stage{'s' if moved != 1 else ''}; {escape(str(env.file))} now uses {escape(migrate.describe(target))}.[/green]")
+    else:
+        console.print(f"[yellow]Moved {moved} stage(s), but could not update {escape(str(env.file))} safely. Set its state block to:[/yellow]")
+        console.print(yaml.safe_dump({"state": target}, sort_keys=False), highlight=False, markup=False)
+    console.print(f"[dim]The old state is still in {escape(migrate.describe(env.state))}; remove it once the new one checks out ('suse-demo status', 'suse-demo plan').[/dim]")
+
+
+def _approve(configs: list, yes: bool) -> list[str]:
+    """Shows each component and asks before trusting it. Returns the names approved."""
+    approved = []
+    for config in configs:
+        for line in trust.summary(config):
+            console.print(escape(line), highlight=False)
+        if yes or click.confirm(f"Trust {config.name} to run on this machine?", default=False):
+            trust.approve(config)
+            approved.append(config.name)
+        console.print()
+    return approved
+
+
+@cli.command(name="trust")
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("-y", "--yes", is_flag=True, help="Approve without asking")
+def trust_cmd(env_name: str, components: tuple[str, ...], yes: bool) -> None:
+    """Approve the environment's external components (or COMPONENTS) to run here."""
+    env = _load(env_name, check=False)
+    unknown = [c for c in components if c not in env.components]
+    if unknown:
+        raise DemoError(f"{', '.join(unknown)} not in {env.file}")
+    waiting = trust.untrusted(env, list(components) or None)
+    if not waiting:
+        console.print("[green]Every external component is trusted.[/green]" if not components else "[green]Already trusted.[/green]")
+        return
+    console.print(f"[bold]{len(waiting)} external component{'s' if len(waiting) != 1 else ''} to review.[/bold] Each runs code on this machine; read its files before approving.\n")
+    approved = _approve(waiting, yes)
+    left = len(waiting) - len(approved)
+    console.print(f"Trusted {len(approved)}." + (f" [yellow]{left} still not trusted.[/yellow]" if left else ""))
+    if left:
+        sys.exit(1)
+
+
+@cli.command()
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("-y", "--yes", is_flag=True, help="Trust the new versions without asking")
+def update(env_name: str, components: tuple[str, ...], yes: bool) -> None:
+    """Fetch git and archive sources afresh (all, or COMPONENTS) and record what they resolve to."""
+    before = _load(env_name, check=False)
+    fetched = [n for n, c in before.components.items() if c.source.spec.kind in ("git", "archive")]
+    unknown = [c for c in components if c not in before.components]
+    if unknown:
+        raise DemoError(f"{', '.join(unknown)} not in {before.file}")
+    chosen = [n for n in (components or fetched) if n in fetched]
+    if not chosen:
+        console.print("Nothing to update: no git or archive sources" + (f" among {', '.join(components)}." if components else "."))
+        return
+    after = _load(env_name, check=False, refresh=set(chosen))
+    if after.lock is not None and after.lock.unshared:
+        store = backend_mod.Backend(after).store()
+        store.acquire("update")
+        try:
+            after.lock.save()
+        finally:
+            store.release()
+    changed = []
+    for name in chosen:
+        old, new = before.components[name], after.components[name]
+        was = f"{old.definition.version} ({old.source.revision[:12]})"
+        now = f"{new.definition.version} ({new.source.revision[:12]})"
+        if old.source.revision == new.source.revision:
+            console.print(f"  {name}: {now}, unchanged", highlight=False)
+        else:
+            console.print(f"  {name}: {was} → {now}", highlight=False)
+            changed.append(name)
+    if not changed:
+        return
+    where = after.lock.shared.where if after.lock and after.lock.shared else sources_mod.lock_path(after.paths.root)
+    console.print(f"Recorded in {escape(str(where))}. The next 'suse-demo up' re-runs the stages whose code changed.")
+    deployed = [n for n in changed if after.lock and n in after.lock.deployed]
+    if deployed:
+        console.print(f"[dim]Until then 'suse-demo down' keeps using the code that deployed {', '.join(deployed)}.[/dim]")
+    waiting = trust.untrusted(after, changed)
+    if waiting:
+        console.print()
+        approved = _approve(waiting, yes)
+        if len(approved) < len(waiting):
+            console.print(f"[yellow]Not trusted yet: {', '.join(c.name for c in waiting if c.name not in approved)}. 'suse-demo trust -e {env_name}' when ready.[/yellow]")
+
+
+@cli.group()
+def component() -> None:
+    """Work on components themselves."""
+
+
+TRAIL_DAYS = 90  # how far back CloudTrail's event history goes
+_MARKER = re.compile(r"^===== (\S+) (?:up|down|teardown) ")
+
+
+def _since(text: str | None, env: Environment) -> datetime:
+    """--since as 6h, 2d, 90m or an ISO time; by default the first stage run in
+    the environment's logs that CloudTrail still has."""
+    now = datetime.now(UTC)
+    floor = now - timedelta(days=TRAIL_DAYS)
+    if text:
+        if found := re.fullmatch(r"(\d+)([mhd])", text.strip()):
+            amount, unit = int(found[1]), found[2]
+            unit_name = {"m": "minutes", "h": "hours", "d": "days"}[unit]
+            start = now - timedelta(**{unit_name: amount})
+        else:
+            try:
+                start = datetime.fromisoformat(text)
+            except ValueError:
+                raise DemoError(f"--since {text!r}: give 90m, 6h, 2d or an ISO time such as 2026-12-08T11:00") from None
+            if start.tzinfo is None:
+                start = start.astimezone()
+        return max(start, floor)
+    starts = []
+    for log in env.paths.logs.glob("*.log"):
+        for line in log.read_text(errors="replace").splitlines():
+            if found := _MARKER.match(line):
+                try:
+                    starts.append(datetime.strptime(found[1], "%Y-%m-%dT%H:%M:%S%z"))
+                except ValueError:
+                    pass
+    starts = [t for t in starts if t >= floor]
+    if not starts:
+        raise DemoError(f"no stage has run for {env.name} in the last {TRAIL_DAYS} days ({env.paths.logs}); give --since")
+    return min(starts) - timedelta(minutes=1)
+
+
+def _yaml_actions(actions: list[str], indent: str = "    ") -> list[str]:
+    by_service: dict[str, list[str]] = {}
+    for action in sorted(actions):
+        service, _, name = action.partition(":")
+        by_service.setdefault(service, []).append(name)
+    return [f"{indent}{service}: [{', '.join(names)}]" for service, names in by_service.items()]
+
+
+@component.command(name="check-permissions")
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("--since", metavar="WHEN", help="Start of the period: 90m, 6h, 2d or an ISO time (default: the first run in the logs)")
+@click.option("--user", metavar="NAME", help="Whose calls to read: an IAM user name or a role session name (default: yours)")
+def check_permissions(env_name: str, components: tuple[str, ...], since: str | None, user: str | None) -> None:
+    """Compare the AWS calls the environment's stages made, from CloudTrail,
+    with the actions each component lists under permissions:.
+
+    Deploy and tear down with this version of suse-demo first: it tags each stage's
+    calls so they can be told apart. Reads CloudTrail's event history (the last
+    90 days) in the environment's region and us-east-1, where IAM and Route 53
+    are recorded. Exits 1 when a component made a call it does not list."""
+    env = _load(env_name, check=False, shared=False)
+    unknown = [c for c in components if c not in env.components]
+    if unknown:
+        raise DemoError(f"{', '.join(unknown)} not in {env.file}")
+    who = aws.identity(env)["Arn"]
+    user = user or who.rsplit("/", 1)[-1]
+    start, end = _since(since, env), datetime.now(UTC)
+    regions = list(dict.fromkeys([env.region, "us-east-1"]))
+    console.print(
+        f"Reading CloudTrail in {' and '.join(regions)} for calls by {escape(user)} since "
+        f"{start.astimezone():%Y-%m-%d %H:%M}…",
+        highlight=False,
+    )
+    events: list[dict] = []
+    with console.status("") as spinner:
+        for region in regions:
+            for event in aws.trail_events(env, user, start, end, region, lambda n, r=region: spinner.update(f"{r}: {n} events")):
+                events.append(event)
+    found, ours = permissions_mod.usage(events, env)
+    console.print(f"{len(events)} events, {ours} from {env.name}'s stages and the tool.", highlight=False)
+    if not found:
+        console.print(
+            f"[yellow]No tagged calls from {env.name}.[/yellow] Stages tag their calls from this version of suse-demo on; "
+            "run up (and down) with it, wait a few minutes for CloudTrail, and try again."
+        )
+        sys.exit(1)
+
+    chosen = list(components) or [n for n in env.components if n in found or env.components[n].definition.permissions]
+    missing_any = False
+    for owner in [n for n in chosen if n in found] + (["the tool"] if "the tool" in found and not components else []):
+        seen = found[owner]
+        listed = permissions_mod.declared(env, owner)
+        missing = sorted(a for a in seen.calls if a not in listed)
+        unused = sorted(a for a in listed if a not in seen.calls)
+        stages = f" ({', '.join(sorted(seen.stages))})" if seen.stages else ""
+        console.print(f"\n[bold]{escape(owner)}[/bold]{escape(stages)}: {len(seen.calls)} actions in {sum(seen.calls.values())} calls", highlight=False)
+        if missing:
+            missing_any = True
+            for action in missing:
+                refused = f", {seen.denied[action]} refused" if seen.denied[action] else ""
+                console.print(f"  [red]✖[/red] not listed: {action} ({seen.calls[action]} call{'s' if seen.calls[action] != 1 else ''}{refused})", highlight=False)
+            if owner != "the tool":
+                where = env.components[owner].definition.path / "component.yaml"
+                console.print(f"  Add under permissions: in {escape(str(where))}:", highlight=False)
+                for line in _yaml_actions(missing):
+                    console.print(line, highlight=False, markup=False)
+        else:
+            console.print("  [green]✔[/green] every call it made is listed", highlight=False)
+        if unused and owner != "the tool":
+            console.print(f"  [dim]listed but not called in this period ({len(unused)}): {', '.join(unused)}[/dim]", highlight=False)
+    silent = [n for n in chosen if n not in found and env.components[n].definition.permissions]
+    if silent:
+        console.print(f"\n[dim]No calls seen from {', '.join(silent)} in this period.[/dim]", highlight=False)
+    if missing_any:
+        sys.exit(1)
+
+
+@component.command(name="schema")
+@click.option("-o", "--out", "out_file", type=click.Path(dir_okay=False, path_type=Path), help="Write it to this file instead of printing it")
+def component_schema(out_file: Path | None) -> None:
+    """Print the JSON Schema for component.yaml, for editors and other tools.
+
+    It checks one file's shape; 'suse-demo component validate' also checks what
+    needs the folder (stages after: names, module and playbook paths)."""
+    text = json.dumps(schema_mod.COMPONENT_SCHEMA, indent=2) + "\n"
+    if out_file:
+        out_file.write_text(text)
+        console.print(f"Wrote {escape(str(out_file))}", highlight=False)
+    else:
+        click.echo(text, nl=False)
+
+
+@component.command(name="validate")
+@click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
+def component_validate(folder: Path) -> None:
+    """Check a component folder the way an environment would load it: the
+    schema, stage references, module, playbook and script paths, and
+    requirements.yml. Needs no environment file and touches nothing."""
+    file = folder / "component.yaml"
+    if not file.is_file():
+        raise DemoError(f"{folder} has no component.yaml")
+    raw = yaml.safe_load(file.read_text()) or {}
+    definition = load_component(str(raw.get("name", "")), folder.resolve())
+    if missing := suggestion_problems(definition):
+        raise ValidationError(missing)
+    kinds = sorted({s.kind for s in definition.stages.values()})
+
+    def count(n: int, word: str) -> str:
+        return f"{n} {word}{'' if n == 1 else 's'}"
+
+    console.print(
+        f"[green]✔[/green] {escape(definition.name)} {escape(definition.version)}: "
+        f"{count(len(definition.stages), 'stage')} ({', '.join(kinds)}), {count(len(definition.inputs), 'input')}, "
+        f"{count(len(definition.secrets), 'secret')}, {count(len(definition.permissions), 'AWS action')}",
+        highlight=False,
+    )
+
+
+@component.command()
+@click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.option("-o", "--out", "out_dir", default=".", show_default=True, type=click.Path(file_okay=False, path_type=Path), help="Where to write the archive")
+def pack(folder: Path, out_dir: Path) -> None:
+    """Pack a component folder into <name>-<version>.tar.gz, the same bytes every time."""
+    file = folder / "component.yaml"
+    if not file.is_file():
+        raise DemoError(f"{folder} has no component.yaml")
+    raw = yaml.safe_load(file.read_text()) or {}
+    load_component(str(raw.get("name", "")), folder.resolve())  # refuses a component the tool could not load
+    target, digest, name, version = sources_mod.pack(folder.resolve(), out_dir)
+    console.print(f"[green]Packed {name} {version}[/green] → {escape(str(target))}", highlight=False)
+    console.print(f"sha256 {digest}\n\nIn an environment file:\n", highlight=False)
+    console.print(f"  {name}:\n    source: https://<where you publish it>/{target.name}\n    sha256: \"{digest}\"", highlight=False, markup=False)
+    console.print(f"\nor, from this machine:\n\n  {name}:\n    source: file:{target.resolve()}", highlight=False, markup=False)
+
+
+@cli.command(name="list")
+@click.option("--dir", "folder", default="envs", show_default=True, type=click.Path(path_type=Path))
+def list_cmd(folder: Path) -> None:
+    """List environments in envs/ with their progress."""
+    rows = operations.env_rows(folder, console)
+    if not rows:
+        console.print(f"No environment files in {folder}/.")
+        return
+    table = Table(box=None, pad_edge=False)
+    for column in ("env", "file", "region", "components", "progress", "updated"):
+        table.add_column(column)
+    for row in rows:
+        if row.error:
+            table.add_row(row.name, str(row.file), "", "", f"[red]{row.error}[/red]", "")
+        elif row.status_error:
+            table.add_row(row.name, str(row.file), row.region, row.components, f"[yellow]{row.status_error}[/yellow]", "")
+        else:
+            table.add_row(row.name, str(row.file), row.region, row.components, row.progress, row.updated)
+    console.print(table)
+
+
+MANAGED_POLICY_LIMIT = 6144  # characters, not counting whitespace
+
+
+@cli.command(name="permissions")
+@ENV_OPTION
+@click.argument("components", nargs=-1)
+@click.option("--policy", "as_policy", is_flag=True, help="Print an IAM policy that grants them, as JSON")
+def permissions_cmd(env_name: str, components: tuple[str, ...], as_policy: bool) -> None:
+    """List the AWS actions the environment (or COMPONENTS and what they need) calls.
+
+    With --policy, print an identity policy granting them, for a role that
+    deploys this environment: regional actions in its region only, IAM and
+    Route 53 anywhere, and the state bucket's actions on the bucket and the
+    environment's prefix in it. Needs no AWS access."""
+    env = _load(env_name, shared=False)
+    unknown = [c for c in components if c not in env.components]
+    if unknown:
+        raise DemoError(f"{', '.join(unknown)} not in {env.file}")
+    names = graph.with_dependencies(env, list(components)) if components else list(env.enabled())
+    needs = permissions_mod.needed(env, set(names), for_policy=as_policy)
+    if as_policy:
+        document = permissions_mod.policy(env, needs)
+        click.echo(json.dumps(document, indent=2))
+        size = len(json.dumps(document, separators=(",", ":")))
+        err.print(
+            f"[dim]{len(needs.owners)} actions for {', '.join(names)}; {size} of the {MANAGED_POLICY_LIMIT} characters "
+            "a managed policy may hold.[/dim]",
+            highlight=False,
+        )
+        if size > MANAGED_POLICY_LIMIT:
+            err.print(
+                "[yellow]Too long for one managed policy: make one per component "
+                f"('suse-demo permissions -e {env_name} COMPONENT --policy') and attach them all.[/yellow]",
+                highlight=False,
+            )
+        return
+    for owner, actions in needs.by_owner().items():
+        console.print(f"[bold]{escape(owner)}[/bold] ({len(actions)})", highlight=False)
+        by_service: dict[str, list[str]] = {}
+        for action in actions:
+            service, _, name = action.partition(":")
+            by_service.setdefault(service, []).append(name)
+        for service, names_ in by_service.items():
+            console.print(f"  {service}: {', '.join(names_)}", highlight=False)
+    console.print(f"[dim]{len(needs.owners)} actions. 'suse-demo validate' checks that you may run them; '--policy' writes them as an IAM policy.[/dim]")
+
+
+@cli.command()
+@ENV_OPTION
+def unlock(env_name: str) -> None:
+    """Release a lock left by a run that died."""
+    env = _load(env_name, check=False, shared=False)
+    if operations.unlock(REPORT, env_name):
+        console.print(f"Released the lock on {env.name}.")
+    else:
+        console.print(f"{env.name} was not locked.")
+
+
+@cli.command()
+@ENV_OPTION
+@click.argument("component")
+def inputs(env_name: str, component: str) -> None:
+    """Show COMPONENT's inputs as the environment resolves them, defaults included."""
+    env = _load(env_name, check=False, shared=False)
+    if component not in env.components:
+        raise DemoError(f"{component} is not in {env.file}")
+    config = env.components[component]
+    console.print(yaml.safe_dump({"inputs": config.inputs, "terraform_vars": config.terraform_vars}, sort_keys=False), highlight=False)
+
+
+@cli.command()
+@click.option("--dir", "folder", default="envs", show_default=True, type=click.Path(path_type=Path))
+def ui(folder: Path) -> None:
+    """Open the TUI: environments, their stages and outputs, and runs you can watch."""
+    from . import tui
+
+    tui.run("home", envs=folder)
+
+
+@cli.command()
+@click.argument("name", required=False)
+@click.option("--dir", "folder", default="envs", show_default=True, type=click.Path(path_type=Path))
+def new(name: str | None, folder: Path) -> None:
+    """Make a new environment file with the wizard."""
+    from . import tui
+
+    written = tui.run("wizard", new_name=name, envs=folder)
+    if written:
+        console.print(f"Wrote {written}. Next: suse-demo validate -e {written.stem}")
+
+
+@cli.command()
+@ENV_OPTION
+def edit(env_name: str) -> None:
+    """Edit an environment file with the wizard; comments and layout are kept."""
+    from . import tui
+    from .model import resolve_env_path
+
+    path = resolve_env_path(env_name)
+    if not path.is_file():
+        raise DemoError(f"No environment file {path}")
+    written = tui.run("wizard", env_name=str(path), envs=path.parent)
+    if written:
+        console.print(f"Wrote {written}.")
+
+
+def _terminate_as_interrupt(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
+def main() -> None:
+    # A kill, a closed terminal or a stopped background job gets the same clean
+    # stop as Ctrl-C: tofu is signalled and waited for, the stage is recorded as
+    # interrupted, and the lock is released. Without this the process died
+    # holding the lock, with its stage still marked running.
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), _terminate_as_interrupt)
+    try:
+        cli(standalone_mode=False)
+    except ValidationError as exc:
+        err.print(f"[red]{len(exc.problems)} problem{'s' if len(exc.problems) != 1 else ''}:[/red]")
+        for problem in exc.problems:
+            err.print(f"  [red]✖[/red] {escape(problem)}", highlight=False)
+        if exc.hint:
+            err.print(escape(exc.hint), highlight=False)
+        sys.exit(1)
+    except DemoError as exc:
+        err.print(f"[red]Error:[/red] {escape(str(exc))}", highlight=False)
+        sys.exit(1)
+    except click.exceptions.Abort:
+        err.print("Aborted.")
+        sys.exit(1)
+    except click.ClickException as exc:
+        exc.show()
+        sys.exit(exc.exit_code)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except NoCredentialsError:
+        err.print(f"[red]Error:[/red] {escape(aws.NO_CREDENTIALS)}", highlight=False)
+        sys.exit(1)
+    except (ClientError, BotoCoreError) as exc:
+        err.print(f"[red]AWS error:[/red] {escape(str(exc))}", highlight=False)
+        _traceback_hint(exc)
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001 - last resort: one line here, the traceback on file
+        err.print(f"[red]Unexpected error:[/red] {escape(type(exc).__name__)}: {escape(str(exc))}", highlight=False)
+        _traceback_hint(exc)
+        sys.exit(1)
+
+
+def _traceback_hint(exc: BaseException) -> None:
+    """Keeps a traceback out of the way but available: on file, or printed with SUSE_DEMO_DEBUG=1."""
+    import traceback
+
+    text = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    if os.environ.get("SUSE_DEMO_DEBUG"):
+        err.print(text, highlight=False, markup=False)
+        return
+    try:
+        path = paths.cache_dir() / "last-error.txt"
+        path.write_text(text)
+        err.print(f"[dim]Traceback saved to {escape(str(path))}; set SUSE_DEMO_DEBUG=1 to print it.[/dim]", highlight=False)
+    except OSError:
+        err.print("[dim]Set SUSE_DEMO_DEBUG=1 to print the traceback.[/dim]")

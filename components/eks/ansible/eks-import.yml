@@ -1,0 +1,222 @@
+---
+# Imports the EKS cluster into Rancher Prime: the API equivalent of Cluster
+# Management -> Import Existing -> Generic, followed by running the
+# registration command against the cluster.
+#
+# Runs on the Rancher server, which is in the demo VPC. It reaches EKS's
+# private API endpoint from there, and the registration manifest is fetched
+# from Rancher itself, so neither needs a route from this machine. The server
+# has no AWS identity, so the manifest is applied with the token of the
+# rancher-import service account that the cluster stage created.
+#
+# Once applied, cattle-cluster-agent inside EKS resolves Rancher's private
+# name through the VPC resolver and checks Rancher's CA against the checksum
+# in the manifest. That is why the cluster has to be in the demo VPC.
+- name: Import the EKS cluster into Rancher
+  hosts: rancher_server
+  become: true
+  gather_facts: false
+
+  vars:
+    kube_env: &kube_env
+      KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      PATH: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+    eks_import_timeout: 600
+    eks_ready_timeout: 900
+
+  tasks:
+    - name: Wait for the Rancher server
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    # No rkeConfig and no provider label: an imported cluster of the generic
+    # kind. Rancher notices it is EKS once the agent reports in.
+    - name: Create the import record
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: |
+          apiVersion: provisioning.cattle.io/v1
+          kind: Cluster
+          metadata:
+            name: {{ eks_rancher_name }}
+            namespace: fleet-default
+            annotations:
+              field.cattle.io/description: "Amazon EKS {{ eks_cluster_name }}, deployed by suse-demo"
+          spec: {}
+      environment: *kube_env
+      register: eks_record
+      changed_when: "'unchanged' not in eks_record.stdout"
+
+    - name: Wait for Rancher to assign the cluster ID
+      ansible.builtin.command:
+        cmd: >-
+          kubectl get clusters.provisioning.cattle.io {{ eks_rancher_name }}
+          -n fleet-default -o jsonpath={.status.clusterName}
+      environment: *kube_env
+      register: eks_cluster_id_result
+      until: eks_cluster_id_result.stdout | trim | length > 0
+      retries: "{{ (eks_import_timeout / 10) | int }}"
+      delay: 10
+      changed_when: false
+
+    - name: Note the cluster ID
+      ansible.builtin.set_fact:
+        eks_cluster_id: "{{ eks_cluster_id_result.stdout | trim }}"
+
+    - name: Check whether the cluster is already connected
+      ansible.builtin.command:
+        cmd: >-
+          kubectl get clusters.management.cattle.io {{ eks_cluster_id }}
+          -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}'
+      environment: *kube_env
+      register: eks_ready_before
+      changed_when: false
+
+    - name: Register the cluster
+      when: eks_ready_before.stdout | trim != 'True'
+      block:
+        - name: Create the cluster registration token
+          ansible.builtin.command:
+            cmd: kubectl apply -f -
+            stdin: |
+              apiVersion: management.cattle.io/v3
+              kind: ClusterRegistrationToken
+              metadata:
+                name: default-token
+                namespace: {{ eks_cluster_id }}
+              spec:
+                clusterName: {{ eks_cluster_id }}
+          environment: *kube_env
+          changed_when: true
+
+        # .status.manifestUrl is a template with {token} in it, and the token
+        # itself now lives in the crt-token-default-token secret (see the
+        # Harvester import role for the long version).
+        - name: Wait for the registration manifest URL
+          ansible.builtin.command:
+            cmd: >-
+              kubectl get clusterregistrationtokens.management.cattle.io default-token
+              -n {{ eks_cluster_id }} -o jsonpath={.status.manifestUrl}
+          environment: *kube_env
+          register: eks_manifest_url
+          until: eks_manifest_url.stdout is match('^https://')
+          retries: "{{ (eks_import_timeout / 10) | int }}"
+          delay: 10
+          changed_when: false
+
+        - name: Read the registration token from the token object
+          ansible.builtin.command:
+            cmd: >-
+              kubectl -n {{ eks_cluster_id }}
+              get clusterregistrationtokens.management.cattle.io default-token
+              -o jsonpath={.status.token}
+          environment: *kube_env
+          register: eks_token_object
+          changed_when: false
+          no_log: true
+
+        - name: Read the registration token from its secret
+          ansible.builtin.command:
+            cmd: >-
+              kubectl -n {{ eks_cluster_id }}
+              get secret crt-token-default-token
+              -o jsonpath={.data.token}
+          environment: *kube_env
+          register: eks_token_secret
+          until: eks_token_secret.stdout | trim | length > 0
+          retries: "{{ (eks_import_timeout / 10) | int }}"
+          delay: 10
+          when: eks_token_object.stdout | trim | length == 0
+          changed_when: false
+          no_log: true
+
+        # validate_certs off: Rancher's CA is its own, and the manifest pins
+        # it for the agent by checksum.
+        - name: Fetch the registration manifest
+          vars:
+            eks_registration_token: >-
+              {{ eks_token_object.stdout | trim
+              if eks_token_object.stdout | trim | length > 0
+              else eks_token_secret.stdout | trim | b64decode }}
+          ansible.builtin.uri:
+            url: "{{ eks_manifest_url.stdout | trim | replace('{token}', eks_registration_token | trim) }}"
+            validate_certs: false
+            return_content: true
+          register: eks_manifest
+          until: eks_manifest.status == 200
+          retries: 10
+          delay: 6
+          no_log: true
+
+        - name: Make a temporary folder for the EKS kubeconfig
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: eks
+          register: eks_tmp
+
+        - name: Apply the manifest to EKS
+          block:
+            - name: Write the EKS kubeconfig
+              ansible.builtin.copy:
+                dest: "{{ eks_tmp.path }}/kubeconfig"
+                mode: "0600"
+                content: |
+                  apiVersion: v1
+                  kind: Config
+                  clusters:
+                    - name: eks
+                      cluster:
+                        server: {{ eks_endpoint }}
+                        certificate-authority-data: {{ eks_certificate_authority }}
+                  users:
+                    - name: rancher-import
+                      user:
+                        token: {{ eks_import_token }}
+                  contexts:
+                    - name: eks
+                      context: { cluster: eks, user: rancher-import }
+                  current-context: eks
+              no_log: true
+
+            # The server resolves EKS's endpoint to its private addresses,
+            # since private access is on; the api security group lets the VPC
+            # in. A timeout here means one of those is missing.
+            - name: Apply the registration manifest
+              ansible.builtin.command:
+                cmd: kubectl apply -f -
+                stdin: "{{ eks_manifest.content }}"
+              environment:
+                KUBECONFIG: "{{ eks_tmp.path }}/kubeconfig"
+                PATH: "{{ kube_env.PATH }}"
+              register: eks_apply
+              retries: 5
+              delay: 10
+              until: eks_apply.rc == 0
+              changed_when: true
+          always:
+            - name: Remove the EKS kubeconfig
+              ansible.builtin.file:
+                path: "{{ eks_tmp.path }}"
+                state: absent
+
+    # Ready only once cattle-cluster-agent has connected from inside EKS. If
+    # this times out, read cattle-cluster-agent's log in cattle-system: a
+    # DNS failure for Rancher's name means the cluster is not using the VPC
+    # resolver.
+    - name: Wait for the cluster agent to connect
+      ansible.builtin.command:
+        cmd: >-
+          kubectl get clusters.management.cattle.io {{ eks_cluster_id }}
+          -o 'jsonpath={.status.conditions[?(@.type=="Ready")].status}'
+      environment: *kube_env
+      register: eks_ready
+      until: eks_ready.stdout | trim == 'True'
+      retries: "{{ (eks_ready_timeout / 15) | int }}"
+      delay: 15
+      changed_when: false
+
+    - name: Results
+      ansible.builtin.debug:
+        msg:
+          - "EKS cluster {{ eks_cluster_name }} is imported into Rancher as '{{ eks_rancher_name }}' ({{ eks_cluster_id }})."
+          - "Rancher: {{ rancher_server_url }} - under Cluster Management"

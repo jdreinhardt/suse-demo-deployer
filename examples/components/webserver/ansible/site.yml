@@ -1,0 +1,79 @@
+---
+# Serves one static page with Python's built-in web server, so it needs no
+# package repositories. Idempotent: up runs it again whenever its inputs or
+# this folder change.
+- name: Serve the page
+  hosts: webserver
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Wait for SSH
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: Create the page's folder
+      ansible.builtin.file:
+        path: /srv/www/demo
+        state: directory
+        mode: "0755"
+
+    - name: Write the page
+      ansible.builtin.copy:
+        dest: /srv/www/demo/index.html
+        mode: "0644"
+        content: |
+          <!doctype html>
+          <title>{{ webserver_title }}</title>
+          <h1>{{ webserver_title }}</h1>
+          <p>Environment {{ webserver_env }}, deployed by suse-demo.</p>
+      notify: Restart the server
+
+    - name: Install the service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/demo-web.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Demo web page
+          After=network-online.target
+
+          [Service]
+          ExecStart=/usr/bin/python3 -m http.server 80 --directory /srv/www/demo
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart the server
+
+    - name: Start it
+      ansible.builtin.systemd_service:
+        name: demo-web
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Check for firewalld
+      ansible.builtin.command: systemctl is-active firewalld
+      register: firewalld
+      changed_when: false
+      failed_when: false
+
+    - name: Open HTTP in firewalld
+      ansible.posix.firewalld:
+        service: http
+        permanent: true
+        immediate: true
+        state: enabled
+      when: firewalld.rc == 0
+
+  handlers:
+    - name: Restart the server
+      ansible.builtin.systemd_service:
+        name: demo-web
+        state: restarted
+        daemon_reload: true

@@ -1,0 +1,9 @@
+# --- Module-specific ---
+mlm_instance_type = "m6a.xlarge"
+data_disk_size    = 150
+enable_db_disk    = true
+db_disk_size      = 50
+
+# --- Deployment-wide (aws.keypair in the env file) ---
+# Only read when running tofu by hand.
+# keypair_name = "your-keypair-name"

@@ -1,0 +1,68 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Longhorn (SUSE Storage) on the clusters whose storage is longhorn, installed
+# from Rancher's own chart catalog the way Apps -> Charts does it: through
+# Rancher's API, into each downstream cluster, so it shows up under that
+# cluster's Installed Apps and its images come from Rancher's system default
+# registry (registry.rancher.com on Prime). Its host prerequisites were
+# installed by storage.yml before the clusters were built.
+#
+# Runs once, on the Rancher server, after every cluster is Ready.
+
+- name: Choose the clusters that get Longhorn
+  ansible.builtin.set_fact:
+    downstream_longhorn_clusters: "{{ rancher_downstream_clusters | selectattr('storage', 'defined') | selectattr('storage', 'equalto', 'longhorn') | list }}"
+  run_once: true
+
+- name: Install Longhorn through Rancher
+  when: downstream_longhorn_clusters | length > 0
+  run_once: true
+  delegate_to: "{{ groups['rancher_server'][0] }}"
+  block:
+    # A short-lived admin token: the password is the one the rancher-server
+    # role read or generated earlier in this run.
+    - name: Log in to Rancher's API
+      ansible.builtin.uri:
+        url: "{{ rancher_server_url }}/v3-public/localProviders/local?action=login"
+        method: POST
+        body_format: json
+        body:
+          username: "{{ hostvars[groups['rancher_server'][0]].rancher_admin_user | default('admin') }}"
+          password: "{{ hostvars[groups['rancher_server'][0]].rancher_password }}"
+          responseType: json
+          ttl: 3600000
+        validate_certs: false
+        status_code: [200, 201]
+      register: downstream_rancher_login
+      no_log: true
+
+    - name: Read Rancher's system default registry
+      ansible.builtin.command:
+        cmd: kubectl get settings.management.cattle.io system-default-registry -o jsonpath={.value}
+      environment: &kube_env
+        KUBECONFIG: "{{ rancher_server_kubeconfig }}"
+        PATH: "{{ rancher_server_bin_path }}"
+      register: downstream_default_registry
+      changed_when: false
+
+    - name: Install Longhorn on each cluster
+      ansible.builtin.include_tasks: longhorn-cluster.yml
+      loop: "{{ downstream_longhorn_clusters }}"
+      loop_control:
+        loop_var: longhorn_cluster
+        label: "{{ longhorn_cluster.name }}"
+      vars:
+        rancher_api_token: "{{ downstream_rancher_login.json.token }}"
+
+  always:
+    - name: Log out of Rancher's API
+      ansible.builtin.uri:
+        url: "{{ rancher_server_url }}/v3/tokens?action=logout"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ downstream_rancher_login.json.token }}"
+        validate_certs: false
+        status_code: [200, 401]
+      when: downstream_rancher_login.json.token is defined
+      failed_when: false
+      no_log: true

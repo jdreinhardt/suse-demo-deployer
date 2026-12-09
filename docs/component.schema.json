@@ -1,0 +1,579 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "suse-demo component",
+  "description": "A component.yaml: what one component of a demo environment asks for and how it is deployed. See docs/writing-a-component.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "version",
+    "stages"
+  ],
+  "$defs": {
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "bool",
+            "enum",
+            "image",
+            "int",
+            "list",
+            "map",
+            "number",
+            "object",
+            "string"
+          ],
+          "description": "image is a catalog key such as sles-16.0, with optional :arch and @ami-id"
+        },
+        "description": {
+          "type": "string",
+          "description": "Shown by suse-demo inputs and the wizard"
+        },
+        "default": {
+          "description": "Used when the environment file leaves the input out"
+        },
+        "optional": {
+          "type": "boolean",
+          "description": "May be left out with no default; references to it resolve to null"
+        },
+        "items": {
+          "$ref": "#/$defs/input",
+          "description": "For a list: each item's definition"
+        },
+        "values": {
+          "description": "For an enum: the allowed values. For a map: each value's definition",
+          "anyOf": [
+            {
+              "type": "array",
+              "minItems": 1
+            },
+            {
+              "$ref": "#/$defs/input"
+            }
+          ]
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/input"
+          },
+          "description": "For an object: its fields; dotted names nest"
+        },
+        "min": {
+          "type": "number",
+          "description": "Smallest value, or for a list the fewest items"
+        },
+        "max": {
+          "type": "number",
+          "description": "Largest value, or for a list the most items"
+        },
+        "images": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          },
+          "description": "For an image: the catalog keys it accepts. The wizard offers only these, and validate rejects others"
+        },
+        "only_with": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Components the input is for: the wizard asks for it only when one of them is in the environment"
+        },
+        "suggestions": {
+          "type": "string",
+          "description": "A YAML file in the component's folder listing well-known values, which the wizard offers as a pick list"
+        },
+        "suggest_from": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]*\\.[a-z_][a-z0-9_.]*$"
+          },
+          "description": "<component>.<input> whose names the wizard offers: a map's keys, a list's items, or a string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "enum"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "values"
+            ],
+            "properties": {
+              "values": {
+                "type": "array"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "const": "map"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "values": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "description": "lowercase letters, digits and hyphens, starting with a letter; the key under components: in an environment file"
+    },
+    "version": {
+      "type": "string",
+      "description": "This component's version, such as 1.2.0; env.lock records it"
+    },
+    "requires_tool": {
+      "type": "string",
+      "description": "Versions of suse-demo this component works with, such as '>=0.2' or '~> 0.3'"
+    },
+    "description": {
+      "type": "string",
+      "description": "One line, shown by suse-demo list and the wizard"
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Clouds it runs on (default [aws])"
+    },
+    "depends_on": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9-]*$"
+      },
+      "description": "Components whose outputs this one uses; they are deployed first and torn down after it"
+    },
+    "quotas": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "eips",
+          "vpcs"
+        ]
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "How many of each regional AWS quota it uses; validate checks there is room"
+    },
+    "permissions": {
+      "type": "object",
+      "description": "AWS actions it needs, by service: {ec2: [RunInstances, ...]}. validate and up check them",
+      "propertyNames": {
+        "pattern": "^[a-z0-9-]+$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9]+$"
+        }
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "description": "What an environment file may set under components.<name>; dotted names nest (server.instance_type)",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/input"
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "description": "Secrets it needs. The environment file maps each name to a reference (env:, op:// or file:), never the value",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "stages": {
+      "type": "object",
+      "description": "What up runs, in an order set by after:. Each stage is skipped when its inputs and code are unchanged",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]*$",
+        "description": "a stage name is lowercase letters, digits, _ and -, starting with a letter"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Stages that must finish first: a stage of this component, or <component>.<stage> of one in depends_on"
+          },
+          "when": {
+            "type": "string",
+            "description": "a ${{ ... }} reference, or text containing some; the stage is skipped when it is empty, false or null"
+          },
+          "retry": {
+            "type": "object",
+            "description": "Run the action again until it succeeds or the timeout passes",
+            "additionalProperties": false,
+            "required": [
+              "timeout"
+            ],
+            "properties": {
+              "timeout": {
+                "type": "string",
+                "pattern": "^(\\d+h)?(\\d+m)?(\\d+s)?$",
+                "description": "a duration such as 30s, 2m, 4h or 1h30m"
+              },
+              "interval": {
+                "type": "string",
+                "pattern": "^(\\d+h)?(\\d+m)?(\\d+s)?$",
+                "description": "a duration such as 30s, 2m, 4h or 1h30m (default 30s)"
+              }
+            }
+          },
+          "action": {
+            "type": "object",
+            "description": "Exactly one of terraform, ansible, script or http",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "terraform": {
+                "type": "object",
+                "description": "Apply an OpenTofu module; its outputs become the stage's outputs",
+                "additionalProperties": false,
+                "required": [
+                  "module"
+                ],
+                "properties": {
+                  "module": {
+                    "type": "string",
+                    "description": "Folder of the module, relative to the component"
+                  },
+                  "vars": {
+                    "type": "object",
+                    "description": "Module variables; values may be a ${{ ... }} reference, or text containing some"
+                  }
+                }
+              },
+              "ansible": {
+                "type": "object",
+                "description": "Run a playbook. It has no outputs; facts it records go in files it writes",
+                "additionalProperties": false,
+                "required": [
+                  "playbook"
+                ],
+                "properties": {
+                  "playbook": {
+                    "type": "string",
+                    "description": "Playbook path, relative to the component"
+                  },
+                  "inventory": {
+                    "type": [
+                      "string",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Inventory YAML, usually a terraform stage's inventory_yaml output; a list is merged"
+                  },
+                  "extra_vars": {
+                    "type": "object",
+                    "description": "Passed with -e; null values are dropped. Values may be a ${{ ... }} reference, or text containing some"
+                  },
+                  "limit": {
+                    "type": "string",
+                    "description": "Passed as --limit"
+                  },
+                  "files": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Files written (mode 0600) to the component's work folder, keyed by name, for content such as private keys; the playbook reads {{ demo_work_dir }}/<name>"
+                  }
+                }
+              },
+              "script": {
+                "type": "object",
+                "description": "Run an executable in the component folder; a JSON object it writes to $SUSE_DEMO_OUTPUTS becomes the stage's outputs",
+                "additionalProperties": false,
+                "required": [
+                  "run"
+                ],
+                "properties": {
+                  "run": {
+                    "type": "string",
+                    "description": "Executable path, relative to the component"
+                  },
+                  "args": {
+                    "type": "array",
+                    "description": "Arguments; each may be a ${{ ... }} reference, or text containing some"
+                  }
+                }
+              },
+              "http": {
+                "type": "object",
+                "description": "Request a URL and check the status; with retry:, a readiness wait",
+                "additionalProperties": false,
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "expect_status": {
+                    "type": [
+                      "integer",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "integer"
+                    },
+                    "description": "Status, or statuses, that count as success (default 200)"
+                  },
+                  "insecure_tls": {
+                    "type": "boolean",
+                    "description": "Accept any certificate, for a self-signed endpoint"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "destroy": {
+      "type": "object",
+      "description": "Steps down runs while tearing this component down; terraform stages are destroyed in reverse order on their own",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]*$",
+        "description": "a stage name is lowercase letters, digits, _ and -, starting with a letter"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "before": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Run just before these stages of this component are destroyed (default: before any of them)"
+          },
+          "best_effort": {
+            "type": "boolean",
+            "description": "A failure is reported but does not stop the teardown"
+          },
+          "action": {
+            "type": "object",
+            "description": "Exactly one of terraform, ansible, script or http",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "terraform": {
+                "type": "object",
+                "description": "Apply an OpenTofu module; its outputs become the stage's outputs",
+                "additionalProperties": false,
+                "required": [
+                  "module"
+                ],
+                "properties": {
+                  "module": {
+                    "type": "string",
+                    "description": "Folder of the module, relative to the component"
+                  },
+                  "vars": {
+                    "type": "object",
+                    "description": "Module variables; values may be a ${{ ... }} reference, or text containing some"
+                  }
+                }
+              },
+              "ansible": {
+                "type": "object",
+                "description": "Run a playbook. It has no outputs; facts it records go in files it writes",
+                "additionalProperties": false,
+                "required": [
+                  "playbook"
+                ],
+                "properties": {
+                  "playbook": {
+                    "type": "string",
+                    "description": "Playbook path, relative to the component"
+                  },
+                  "inventory": {
+                    "type": [
+                      "string",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Inventory YAML, usually a terraform stage's inventory_yaml output; a list is merged"
+                  },
+                  "extra_vars": {
+                    "type": "object",
+                    "description": "Passed with -e; null values are dropped. Values may be a ${{ ... }} reference, or text containing some"
+                  },
+                  "limit": {
+                    "type": "string",
+                    "description": "Passed as --limit"
+                  },
+                  "files": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Files written (mode 0600) to the component's work folder, keyed by name, for content such as private keys; the playbook reads {{ demo_work_dir }}/<name>"
+                  }
+                }
+              },
+              "script": {
+                "type": "object",
+                "description": "Run an executable in the component folder; a JSON object it writes to $SUSE_DEMO_OUTPUTS becomes the stage's outputs",
+                "additionalProperties": false,
+                "required": [
+                  "run"
+                ],
+                "properties": {
+                  "run": {
+                    "type": "string",
+                    "description": "Executable path, relative to the component"
+                  },
+                  "args": {
+                    "type": "array",
+                    "description": "Arguments; each may be a ${{ ... }} reference, or text containing some"
+                  }
+                }
+              },
+              "http": {
+                "type": "object",
+                "description": "Request a URL and check the status; with retry:, a readiness wait",
+                "additionalProperties": false,
+                "required": [
+                  "url"
+                ],
+                "properties": {
+                  "url": {
+                    "type": "string"
+                  },
+                  "expect_status": {
+                    "type": [
+                      "integer",
+                      "array"
+                    ],
+                    "items": {
+                      "type": "integer"
+                    },
+                    "description": "Status, or statuses, that count as success (default 200)"
+                  },
+                  "insecure_tls": {
+                    "type": "boolean",
+                    "description": "Accept any certificate, for a self-signed endpoint"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ready": {
+      "type": "string",
+      "description": "The stage after which dependants may start (default: the last stage)"
+    },
+    "show": {
+      "type": "object",
+      "description": "What suse-demo outputs prints, by label: text with references, or {file: name} for a file in the component's work folder",
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "file"
+            ],
+            "properties": {
+              "file": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "hosts": {
+      "type": "object",
+      "description": "Machines suse-demo outputs lists, by label: a reference to an inventory_yaml output or a map of hosts",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}

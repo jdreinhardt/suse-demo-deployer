@@ -1,0 +1,85 @@
+# yaml-language-server: $schema=../../../docs/component.schema.json
+#
+# The worked example in docs/writing-a-component.md: one instance serving a
+# page, configured by a playbook and checked over HTTP. Use it from an
+# environment file with
+#
+#   components:
+#     networking: {}
+#     webserver:
+#       source: path:examples/components/webserver
+name: webserver
+version: 0.1.0
+requires_tool: ">=0.1"
+description: One instance serving a static page, as a worked example of a component
+providers: [aws]
+
+depends_on: [networking]
+
+# AWS actions OpenTofu needs to create, refresh and destroy this component's
+# resources; validate and up check them. Confirm with
+# 'suse-demo component check-permissions' after a deploy and teardown.
+permissions:
+  ec2: [RunInstances, TerminateInstances, StopInstances, StartInstances,
+    DescribeInstances, DescribeInstanceAttribute, ModifyInstanceAttribute,
+    DescribeInstanceCreditSpecifications, DescribeInstanceTypes, DescribeImages,
+    GetInstanceUefiData, DescribeVpcs,
+    DescribeVolumes, DescribeNetworkInterfaces, DescribeTags, CreateTags, DeleteTags,
+    CreateSecurityGroup, DeleteSecurityGroup, DescribeSecurityGroups,
+    DescribeSecurityGroupRules, AuthorizeSecurityGroupIngress,
+    AuthorizeSecurityGroupEgress, RevokeSecurityGroupIngress, RevokeSecurityGroupEgress]
+  ssm: [GetParametersByPath]
+
+inputs:
+  image:
+    type: image
+    default: sles-16.0
+    description: Catalog image to run, such as sles-16.0 or sles-16.0:arm64
+  instance_type:
+    type: string
+    default: t3.small
+    description: EC2 instance type. An arm64 type (t4g.small) picks the arm64 build of the image.
+  title:
+    type: string
+    default: Hello from demo
+    description: Heading of the page it serves
+
+stages:
+  server:
+    description: Instance and security group
+    action:
+      terraform:
+        module: terraform
+        vars:
+          networking: ${{ components.networking.outputs }}
+          image_catalog: ${{ catalog.images }}
+          image: ${{ inputs.image }}
+          instance_type: ${{ inputs.instance_type }}
+          keypair_name: ${{ env.aws.keypair }}
+          admin_cidrs: ${{ env.network.admin_cidrs }}
+
+  configure:
+    description: Serve the page
+    after: [server]
+    action:
+      ansible:
+        playbook: ansible/site.yml
+        inventory: ${{ stages.server.outputs.inventory_yaml }}
+        extra_vars:
+          webserver_title: ${{ inputs.title }}
+          webserver_env: ${{ env.name }}
+
+  # A wait is any action with retry: this one passes once the page answers.
+  reachable:
+    description: Wait for the page to answer
+    after: [configure]
+    retry: { timeout: 5m, interval: 10s }
+    action:
+      http:
+        url: ${{ stages.server.outputs.url }}
+
+hosts:
+  server: ${{ stages.server.outputs.inventory_yaml }}
+
+show:
+  Page: ${{ stages.server.outputs.url }}

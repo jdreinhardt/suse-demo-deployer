@@ -1,0 +1,44 @@
+# Managed by the rancher-server Ansible role. Written 0600 and deleted again
+# once Helm has read it, because bootstrapPassword is in here.
+hostname: {{ rancher_hostname }}
+bootstrapPassword: {{ rancher_password }}
+replicas: 1
+
+# Pin the final server-url at install time rather than setting it through the
+# API afterwards. Changing it later rewrites the Fleet chart's API server URL,
+# so Rancher upgrades Fleet seconds after installing it, and that upgrade's
+# pre-upgrade migration job races Fleet's own start-up. (Behaviour confirmed
+# by rodeo-cli, which hit exactly this and now does the same thing.)
+extraEnv:
+  - name: CATTLE_SERVER_URL
+    value: {{ rancher_server_url }}
+
+# Rancher still reconciles Fleet twice on its own right after installing it,
+# and every upgrade runs the gitrepo-helm-url-regex pre-upgrade job, which can
+# fail against a Fleet that is still starting. A new install has no GitRepos
+# to migrate, so skipping the job costs nothing.
+fleet:
+  migrations:
+    gitrepoHelmURLRegexMigration: false
+{% if rancher_scc_reg_code | default('') | length > 0 %}
+
+# SUSE Customer Center registration, so this Prime install is entitled and
+# not just running Prime bits. Only rendered when a code was supplied.
+registration:
+  enabled: true
+  regCode: {{ rancher_scc_reg_code }}
+{% endif %}
+{% if rancher_tls_source == "letsEncrypt" %}
+
+ingress:
+  tls:
+    source: letsEncrypt
+letsEncrypt:
+  email: {{ rancher_letsencrypt_email }}
+  environment: production
+{% else %}
+
+ingress:
+  tls:
+    source: rancher
+{% endif %}

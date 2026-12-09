@@ -1,0 +1,20 @@
+---
+# Removes Rancher's record of the EKS cluster before the cluster is
+# destroyed, so Rancher is not left showing one it cannot reach. Best-effort:
+# skipped when Rancher is already gone. Rancher's attempt to clean its agent
+# out of the cluster does not matter, since the whole cluster goes next.
+- name: Remove the EKS cluster record from Rancher
+  hosts: rancher_server
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Delete the cluster record
+      ansible.builtin.command:
+        cmd: >-
+          kubectl delete clusters.provisioning.cattle.io {{ eks_rancher_name }}
+          -n fleet-default --ignore-not-found --wait=false
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+        PATH: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+      changed_when: true

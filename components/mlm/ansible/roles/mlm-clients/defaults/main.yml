@@ -1,0 +1,88 @@
+#SPDX-License-Identifier: MIT-0
+---
+# defaults file for mlm-clients
+
+# There is deliberately no base channel map here. Each client carries its own
+# base_channel in the Terraform output, sourced from mlm_base_channel in
+# catalog/images.tfvars.json, so the fact lives next to the image it belongs to and the
+# role derives the image-to-channel map at runtime.
+
+# Both live in the environment's working directory (demo_work_dir, passed by
+# suse-demo), or next to the playbook without it.
+#
+# The bootstrap key is written there by the register stage from the server's
+# Terraform output; the credentials file by the mlm-server role at install.
+mlm_bootstrap_key_path: "{{ demo_work_dir | default(playbook_dir) }}/mlm-bootstrap-key"
+mlm_bootstrap_key_passphrase: ""
+mlm_credentials_file: "{{ demo_work_dir | default(playbook_dir) }}/mlm-credentials.txt"
+
+mlm_admin_login: admin
+
+# SSH port on the clients. The server connects to them, not the other way round.
+mlm_client_ssh_port: 22
+
+# false registers a full Salt minion; true keeps clients agentless over Salt SSH.
+mlm_client_salt_ssh: false
+
+# Attached to every activation key this role creates. Ordinary clients need
+# none; the options are container_build_host, monitoring_entitled,
+# osimage_build_host, virtualization_host, ansible_control_node, proxy_entitled.
+mlm_activation_key_entitlements: []
+mlm_activation_key_description: Created by the mlm-clients role for
+
+# Attach the recommended child channels to each key, matching the "include
+# recommended channels" toggle beside the base channel in the WebUI. There is no
+# equivalent flag on activationkey.create, so the role derives the set from the
+# product catalogue and posts it with activationkey.addChildChannels. Without
+# this a client registers against a bare base channel and has no client tools
+# channel, so venv-salt-minion never gets updates.
+mlm_activation_key_include_recommended: true
+
+# A client cannot register until a bootstrap repository exists. The check runs
+# 'mgr-create-bootstrap-repo -l', which lists only distributions whose products
+# have finished syncing, so an empty list means "the sync is not done" rather
+# than "the repositories have not been built yet".
+mlm_wait_for_bootstrap_repo: true
+
+# Deliberately short. The sync takes hours, so the intended workflow is to come
+# back and run this once it has finished, not to block here - these retries only
+# absorb a sync that is nearly done. Raise them to sit through the tail of one.
+mlm_bootstrap_repo_retries: 5
+mlm_bootstrap_repo_delay: 60
+
+# Bootstrap repositories are regenerated on a daily schedule, so on a freshly
+# synced server they do not exist yet. Build them now instead of waiting for
+# that job. --auto covers every product that has finished syncing.
+mlm_create_bootstrap_repos: true
+
+# Bootstrapping installs packages over SSH and takes a few minutes per client.
+mlm_bootstrap_timeout: 900
+
+# Transactional clients (SL Micro) stage venv-salt-minion into a new snapshot
+# and only run it after a reboot, so onboarding cannot begin until they restart.
+# The clients carry a 'transactional' flag from the Terraform output; this
+# reboots the ones that have it.
+mlm_reboot_transactional: true
+
+# That reboot goes over SSH through the MLM server, since the clients have no
+# public address. These describe the hop; suse-demo passes the same key it
+# uses for the play itself.
+mlm_jump_user: "{{ ansible_user | default('ec2-user') }}"
+mlm_jump_key: ~/.ssh/my-key-pair.pem
+
+# Workaround for a susemanager bug: the public_cloud grain module crashes on
+# load under Salt 3006, so the instance_id grain it provides is never set and
+# MLM cannot tell a PAYG client from a BYOS one. Terraform knows the instance
+# id, so the role sets the grain directly and restarts the minion. Only has any
+# effect while the server is PAYG with no SCC credentials, which is the sole
+# trigger for that compliance check.
+mlm_set_instance_id_grain: true
+
+# After bootstrapping, wait for each client to actually appear as a system
+# rather than trusting that the server accepted the request. Onboarding takes a
+# couple of minutes, plus a reboot on transactional clients.
+mlm_wait_for_checkin: true
+mlm_checkin_retries: 30
+mlm_checkin_delay: 20
+
+mlm_api_validate_certs: true

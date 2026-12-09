@@ -1,0 +1,123 @@
+#SPDX-License-Identifier: MIT-0
+---
+# cert-manager and Rancher Prime, via Helm.
+
+- name: Check for existing credentials
+  ansible.builtin.stat:
+    path: "{{ rancher_credentials_file }}"
+  register: rancher_credentials
+  delegate_to: localhost
+  become: false
+
+# Re-runs must not invent a new password: Rancher's admin password is set at
+# install and never read back from the chart, so a fresh random one here would
+# simply no longer match what the server has.
+- name: Read existing credentials
+  ansible.builtin.set_fact:
+    rancher_password: "{{ lookup('file', rancher_credentials_file) | regex_search('Admin Password: (.+)', '\\1') | first }}"
+  when: rancher_credentials.stat.exists
+  delegate_to: localhost
+  no_log: true
+
+- name: Use the supplied admin password
+  ansible.builtin.set_fact:
+    rancher_password: "{{ rancher_admin_password }}"
+  when:
+    - not rancher_credentials.stat.exists
+    - rancher_admin_password | length > 0
+  no_log: true
+
+- name: Generate admin password
+  ansible.builtin.set_fact:
+    rancher_password: "{{ lookup('community.general.random_string', length=16, min_lower=1, min_upper=1, min_numeric=1, min_special=1, override_special='-_=+!#$()[]') }}"
+  when:
+    - not rancher_credentials.stat.exists
+    - rancher_admin_password | length == 0
+  no_log: true
+
+- name: Save credentials to file
+  ansible.builtin.copy:
+    content: |
+      Rancher URL: {{ rancher_server_url }}
+      Rancher IP: {{ ansible_host }}
+      Admin Login: {{ rancher_admin_user }}
+      Admin Password: {{ rancher_password }}
+    dest: "{{ rancher_credentials_file }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  when: not rancher_credentials.stat.exists
+
+- name: Add Helm repositories
+  ansible.builtin.command:
+    cmd: helm repo add {{ item.name }} {{ item.url }} --force-update
+  environment: &kube_env
+    KUBECONFIG: "{{ rancher_kubeconfig }}"
+    PATH: "{{ rancher_bin_path }}"
+  loop:
+    - { name: "{{ rancher_repo_name }}", url: "{{ rancher_repo_url }}" }
+    - { name: jetstack, url: "https://charts.jetstack.io" }
+  changed_when: true
+
+# cert-manager issues the Let's Encrypt certificate. Rancher's chart requires
+# it for the letsEncrypt and secret TLS sources alike, so it is installed
+# either way rather than conditionally.
+- name: Install cert-manager {{ cert_manager_version }}
+  ansible.builtin.command:
+    cmd: >-
+      helm upgrade --install cert-manager jetstack/cert-manager
+      --namespace cert-manager --create-namespace
+      --version {{ cert_manager_version }}
+      --set crds.enabled=true
+      --wait --timeout 300s
+  environment: *kube_env
+  changed_when: true
+
+- name: Wait for cert-manager to roll out
+  ansible.builtin.command:
+    cmd: kubectl -n cert-manager rollout status deployment/{{ item }} --timeout=300s
+  environment: *kube_env
+  loop:
+    - cert-manager
+    - cert-manager-webhook
+  changed_when: false
+
+# Values go in a file, not on the command line: bootstrapPassword would
+# otherwise appear in the process list and in Ansible's own command echo.
+- name: Write the Rancher Helm values
+  ansible.builtin.template:
+    src: rancher-values.yaml.j2
+    dest: /root/rancher-values.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: Install Rancher Prime {{ rancher_version }}
+  ansible.builtin.command:
+    cmd: >-
+      helm upgrade --install rancher {{ rancher_repo_name }}/rancher
+      --namespace cattle-system --create-namespace
+      --version {{ rancher_version }}
+      -f /root/rancher-values.yaml
+      --wait --timeout {{ rancher_rollout_timeout }}s
+  environment: *kube_env
+  changed_when: true
+
+- name: Remove the Helm values file
+  ansible.builtin.file:
+    path: /root/rancher-values.yaml
+    state: absent
+
+- name: Wait for Rancher to answer /ping
+  ansible.builtin.uri:
+    url: "{{ rancher_server_url }}/ping"
+    validate_certs: "{{ rancher_tls_source == 'letsEncrypt' }}"
+    return_content: true
+  register: rancher_ping
+  until: rancher_ping.status == 200 and rancher_ping.content is search("pong")
+  retries: 60
+  delay: 10
+  # Runs on the Rancher host, not the controller: with a private Route53
+  # hostname the controller cannot resolve it at all.
+  become: false

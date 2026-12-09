@@ -1,0 +1,117 @@
+argument_specs:
+  main:
+    short_description: Registers clients with a Multi-Linux Manager server
+    options:
+      mlm_clients:
+        type: dict
+        required: true
+        description: >
+          The mlm-clients Terraform output, keyed by hostname. Each value needs
+          fqdn, ssh_user, activation_key and base_channel; image, arch and
+          private_ip are carried along for reporting.
+      mlm_bootstrap_key_path:
+        type: str
+        default: "{{ demo_work_dir | default(playbook_dir) }}/mlm-bootstrap-key"
+        description: >
+          Private key the server uses to reach the clients, written to the
+          environment's working directory from the server's Terraform output.
+      mlm_bootstrap_key_passphrase:
+        type: str
+        default: ""
+        description: Passphrase for that key, empty when there is none
+      mlm_credentials_file:
+        type: str
+        default: "{{ demo_work_dir | default(playbook_dir) }}/mlm-credentials.txt"
+        description: File the mlm-server role wrote the admin password to
+      mlm_admin_login:
+        type: str
+        default: admin
+        description: MLM administrator login
+      mlm_client_ssh_port:
+        type: int
+        default: 22
+        description: SSH port the server connects to on each client
+      mlm_client_salt_ssh:
+        type: bool
+        default: false
+        description: Manage clients agentless over Salt SSH instead of as full minions
+      mlm_activation_key_entitlements:
+        type: list
+        elements: str
+        default: []
+        description: Add-on entitlements attached to every created activation key
+      mlm_activation_key_description:
+        type: str
+        default: Created by the mlm-clients role for
+        description: Description recorded on created activation keys
+      mlm_activation_key_include_recommended:
+        type: bool
+        default: true
+        description: >
+          Attach the recommended child channels to each activation key, as the
+          "include recommended channels" toggle does in the WebUI. Derived from
+          the product catalogue and applied with activationkey.addChildChannels,
+          since activationkey.create takes only a base channel.
+      mlm_wait_for_bootstrap_repo:
+        type: bool
+        default: true
+        description: >
+          Check that at least one product has finished syncing, via
+          'mgr-create-bootstrap-repo -l', before registering anything
+      mlm_bootstrap_repo_retries:
+        type: int
+        default: 5
+        description: Attempts while waiting for a synced product
+      mlm_bootstrap_repo_delay:
+        type: int
+        default: 60
+        description: Seconds between those checks
+      mlm_create_bootstrap_repos:
+        type: bool
+        default: true
+        description: >
+          Run 'mgr-create-bootstrap-repo --auto' rather than waiting for the
+          daily regeneration job
+      mlm_bootstrap_timeout:
+        type: int
+        default: 900
+        description: Seconds to allow for each bootstrap call
+      mlm_reboot_transactional:
+        type: bool
+        default: true
+        description: >
+          Reboot clients whose image is flagged transactional, so the staged
+          Salt bundle starts and onboarding can begin
+      mlm_jump_user:
+        type: str
+        default: "{{ ansible_user | default('ec2-user') }}"
+        description: SSH user on the MLM server, used as the jump host for that reboot
+      mlm_jump_key:
+        type: str
+        default: ~/.ssh/my-key-pair.pem
+        description: Key for the jump host; suse-demo passes aws.private_key
+      mlm_set_instance_id_grain:
+        type: bool
+        default: true
+        description: >
+          Set the instance_id Salt grain from the Terraform output and restart
+          the minion, working around the public_cloud grain module failing to
+          load on Salt 3006
+      mlm_wait_for_checkin:
+        type: bool
+        default: true
+        description: >
+          Wait for each bootstrapped client to appear as a system, rather than
+          treating the server accepting the request as success
+      mlm_checkin_retries:
+        type: int
+        default: 30
+        description: Attempts while waiting for a client to check in
+      mlm_checkin_delay:
+        type: int
+        default: 20
+        description: Seconds between check-in attempts
+      mlm_api_validate_certs:
+        type: bool
+        default: true
+        description: Validate the server certificate when calling the MLM API

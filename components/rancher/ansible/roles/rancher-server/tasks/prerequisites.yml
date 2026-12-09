@@ -1,0 +1,80 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Host prep for a K3s server on SLES 16.
+
+- name: Disable firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: stopped
+    enabled: false
+  when: rancher_disable_firewalld | bool
+  failed_when: false
+
+# K3s and the Rancher install both shell out to curl; SLES 16 has it, but the
+# install also wants tar for the Helm tarball. Cheap to assert rather than
+# discover halfway through.
+# On a transactional image (SLE Micro) `zypper install` exits 0 and installs
+# nothing - it tells you to use transactional-update instead - so this task
+# would succeed while doing nothing at all. Those images already carry curl
+# and tar, which is all the installers shell out to.
+- name: Install packages the installers need
+  ansible.builtin.package:
+    name:
+      - curl
+      - tar
+      - gzip
+    state: present
+  when: not (transactional | default(false) | bool)
+
+# br_netfilter first: the net.bridge settings do not exist until it is loaded,
+# and a node that loads it later (K3s does, on start) has systemd re-apply
+# them from sysctl.d at that moment. Loaded now and on every boot.
+- name: Load br_netfilter
+  community.general.modprobe:
+    name: br_netfilter
+    state: present
+    persistent: present
+  failed_when: false
+
+# bridge-nf-call must be 1. With a bridge CNI (K3s's flannel on cni0), a pod
+# asking a Service whose backend is on the same node gets its reply straight
+# across the bridge; at 0 that reply skips netfilter, is never un-DNATed, and
+# the client drops it. The visible symptom is pod DNS timing out through
+# 10.43.0.10 while CoreDNS itself answers, which breaks Fleet's chart
+# downloads and anything else that resolves a name. RKE2's canal routes pods
+# instead of bridging them, so it never showed there.
+- name: Set kernel parameters for Kubernetes
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - { name: net.ipv4.ip_forward, value: "1" }
+    - { name: net.bridge.bridge-nf-call-iptables, value: "1" }
+    - { name: net.bridge.bridge-nf-call-ip6tables, value: "1" }
+  failed_when: false
+
+# Resolve Rancher's own hostname to its private address, locally on this host.
+#
+# The tasks that wait for /ping and drive the Rancher API run here rather than
+# on the Ansible controller, because the controller cannot resolve a private
+# Route53 zone. This entry makes the name work on the host in either mode:
+# with the private FQDN it matches what the VPC resolver would say anyway, and
+# with the public sslip.io name it avoids asking the instance to reach its own
+# Elastic IP, which is not reliably routable from inside the VPC.
+#
+# TLS still verifies, because the certificate is issued for the name and the
+# name is what is dialled - only the address behind it is short-circuited.
+- name: Resolve the Rancher hostname locally
+  ansible.builtin.lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ rancher_hostname | regex_escape }}(\s|$)'
+    line: "{{ rancher_private_ip }} {{ rancher_hostname }}"
+    state: present
+
+# A zypper install on SLES can stage a reboot too, and on a transactional
+# image the package task above was skipped but the image may still boot with
+# one pending.
+- ansible.builtin.import_tasks: reboot.yml

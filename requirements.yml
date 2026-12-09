@@ -1,0 +1,6 @@
+---
+# Collections the component playbooks use. The tool installs them into its
+# cache (~/.cache/suse-demo/collections) on the first ansible stage.
+collections:
+  - name: ansible.posix
+  - name: community.general

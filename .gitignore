@@ -1,0 +1,41 @@
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+.make_env
+
+# Variable files may contain environment-specific or sensitive values (e.g. IP allowlists).
+# Copy the matching *.tfvars.example file and fill it in locally instead.
+*.tfvars
+*.tfvars.json
+# ...except the shared image catalog, which is code, not local settings.
+!catalog/images.tfvars.json
+
+# Everything generated per environment: Terraform working data, inputs passed
+# between components, inventories, and credentials (plaintext admin passwords,
+# the MLM bootstrap private key).
+.build/
+
+# Environment files hold account details (bucket, key pair, admin IPs); only
+# the example is shared.
+envs/*
+!envs/example.yaml
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+
+# OS
+.DS_Store
+
+# Test runs
+.coverage

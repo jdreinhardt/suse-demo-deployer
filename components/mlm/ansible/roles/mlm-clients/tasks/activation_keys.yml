@@ -1,0 +1,155 @@
+---
+# One activation key per distinct image build (image and architecture), not
+# per client - the key carries the base channel, and every client built from
+# the same build shares one. Terraform names it (activation_key).
+
+# Each client carries the base channel for its image, so the image-to-channel
+# map is derived rather than configured - clients sharing an image collapse onto
+# one entry. The table itself lives beside the AMI in the mlm-clients Terraform,
+# where images that are defined but never instantiated cost nothing.
+- name: Determine the distinct images in use
+  ansible.builtin.set_fact:
+    mlm_images: "{{ entries | map(attribute='value.activation_key') | unique | sort }}"
+    mlm_base_channels: >-
+      {{ dict(entries | map(attribute='value.activation_key')
+              | zip(entries | map(attribute='value.base_channel'))) }}
+  vars:
+    entries: "{{ mlm_clients | dict2items }}"
+
+- name: Fail when an image has no base channel
+  ansible.builtin.assert:
+    that:
+      - unset | length == 0
+    fail_msg: >-
+      No base_channel set for: {{ unset | join(', ') }}. Set mlm_base_channel
+      for it in catalog/images.tfvars.json, then re-run 'suse-demo up -e <env> mlm'
+      so the output carries it. Labels are architecture-specific and come from
+      'mgrctl exec -- mgr-sync list channels' on the server.
+    quiet: true
+  vars:
+    unset: "{{ mlm_images | select('in', empty_images) | list }}"
+    empty_images: >-
+      {{ mlm_base_channels | dict2items
+         | rejectattr('value')
+         | map(attribute='key') | list }}
+
+- name: List existing activation keys
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/activationkey/listActivationKeys"
+    method: GET
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_existing_keys
+  failed_when: not (mlm_existing_keys.json.success | default(false))
+
+# Keys come back prefixed with the organization ID ("1-sl-micro-61-x86_64"), and the
+# prefix is not knowable up front, so compare on the suffix instead of
+# reconstructing the full name.
+- name: Work out which activation keys are missing
+  ansible.builtin.set_fact:
+    mlm_missing_keys: "{{ mlm_images | difference(existing_suffixes) }}"
+  vars:
+    existing_suffixes: >-
+      {{ mlm_existing_keys.json.result | default([])
+         | map(attribute='key')
+         | map('regex_replace', '^[0-9]+-', '')
+         | list }}
+
+- name: Create the missing activation keys
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/activationkey/create"
+    method: POST
+    body_format: json
+    body:
+      key: "{{ item }}"
+      description: "{{ mlm_activation_key_description }} ({{ item }})"
+      baseChannelLabel: "{{ mlm_base_channels[item] }}"
+      entitlements: "{{ mlm_activation_key_entitlements }}"
+      universalDefault: false
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  loop: "{{ mlm_missing_keys }}"
+  register: mlm_keys_created
+  failed_when: not (mlm_keys_created.json.success | default(false))
+
+# Re-listing rather than merging the create results keeps one source of truth,
+# and costs a single call.
+- name: Re-list activation keys
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/activationkey/listActivationKeys"
+    method: GET
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_all_keys
+  failed_when: not (mlm_all_keys.json.success | default(false))
+
+- name: Build the image to activation key map
+  ansible.builtin.set_fact:
+    mlm_activation_keys: "{{ dict(suffixes | zip(keys)) }}"
+  vars:
+    keys: "{{ mlm_all_keys.json.result | map(attribute='key') | list }}"
+    suffixes: "{{ keys | map('regex_replace', '^[0-9]+-', '') | list }}"
+
+- name: Fail when an image still has no activation key
+  ansible.builtin.assert:
+    that:
+      - mlm_images | difference(mlm_activation_keys.keys() | list) | length == 0
+    fail_msg: >-
+      Activation keys missing after creation for:
+      {{ mlm_images | difference(mlm_activation_keys.keys() | list) | join(', ') }}.
+    quiet: true
+
+- name: List the product catalogue
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/sync/content/listProducts"
+    method: GET
+    headers: "{{ mlm_api_headers }}"
+    timeout: 300
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_catalogue
+  failed_when: not (mlm_catalogue.json.success | default(false))
+  when: mlm_activation_key_include_recommended | bool
+
+- name: Determine the recommended child channels per image
+  ansible.builtin.set_fact:
+    mlm_recommended_children: >-
+      {{ mlm_recommended_children | default({}) | combine({item: labels}) }}
+  vars:
+    recommended_channels: >-
+      {{ mlm_catalogue.json.result | default([])
+         | map(attribute='extensions') | flatten
+         | selectattr('recommended')
+         | map(attribute='channels') | flatten }}
+    labels: >-
+      {{ recommended_channels
+         | selectattr('parent', 'equalto', mlm_base_channels[item])
+         | rejectattr('optional')
+         | selectattr('status', 'equalto', 'INSTALLED')
+         | map(attribute='label') | unique | list }}
+  loop: "{{ mlm_images }}"
+  when: mlm_activation_key_include_recommended | bool
+
+- name: Report the child channels being attached
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }} ({{ mlm_base_channels[item] }}):
+      {{ mlm_recommended_children[item] | join(', ') | default('none', true) }}
+  loop: "{{ mlm_images }}"
+  when: mlm_activation_key_include_recommended | bool
+
+- name: Attach the recommended child channels to each activation key
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/activationkey/addChildChannels"
+    method: POST
+    body_format: json
+    body:
+      key: "{{ mlm_activation_keys[item] }}"
+      childChannelLabels: "{{ mlm_recommended_children[item] }}"
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  loop: "{{ mlm_images }}"
+  register: mlm_children_attached
+  failed_when: not (mlm_children_attached.json.success | default(false))
+  when:
+    - mlm_activation_key_include_recommended | bool
+    - mlm_recommended_children[item] | default([]) | length > 0

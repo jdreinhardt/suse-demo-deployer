@@ -1,0 +1,263 @@
+---
+
+- name: Set the MLM API base URL
+  ansible.builtin.set_fact:
+    mlm_api_url: "https://{{ host_fqdn }}/rhn/manager/api"
+
+- name: Wait for the MLM API to accept logins
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/auth/login"
+    method: POST
+    body_format: json
+    body:
+      login: "{{ mlm_admin_login }}"
+      password: "{{ admin_password }}"
+    status_code: 200
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_session
+  until: mlm_session is succeeded and (mlm_session.json.success | default(false))
+  retries: 60
+  delay: 10
+  no_log: true
+
+- name: Build the API session header
+  ansible.builtin.set_fact:
+    mlm_api_headers:
+      Cookie: "{{ mlm_session.cookies_string }}"
+  no_log: true
+
+- name: List organization credentials
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/sync/content/listCredentials"
+    method: GET
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_existing_credentials
+  failed_when: not (mlm_existing_credentials.json.success | default(false))
+  when: mlm_scc_username | length > 0
+
+- name: Add SCC organization credentials
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/sync/content/addCredentials"
+    method: POST
+    body_format: json
+    body:
+      username: "{{ mlm_scc_username }}"
+      password: "{{ mlm_scc_password }}"
+      primary: true
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_credentials_added
+  failed_when: not (mlm_credentials_added.json.success | default(false))
+  no_log: true
+  when:
+    - mlm_scc_username | length > 0
+    - mlm_scc_username not in (mlm_existing_credentials.json.result | default([]) | map(attribute='user') | list)
+
+- name: Look for an existing PAYG connection
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/admin/payg/list"
+    method: POST
+    body_format: json
+    body: {}
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_payg_hosts
+  failed_when: not (mlm_payg_hosts.json.success | default(false))
+  when: mlm_payg_trigger | bool
+
+- name: Register the localhost PAYG connection to trigger PaygUpdateAuthTask
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/admin/payg/create"
+    method: POST
+    body_format: json
+    body:
+      description: SUSE Multi-Linux Manager PAYG
+      host: localhost
+      port: 22
+      username: root
+      password: ""
+      key: ""
+      keyPassword: ""
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_payg_created
+  # A duplicate means the cron beat us to it, which is the outcome we wanted.
+  failed_when: >-
+    not (mlm_payg_created.json.success | default(false))
+    and 'Duplicated host' not in (mlm_payg_created.json.message | default(''))
+  when:
+    - mlm_payg_trigger | bool
+    - mlm_payg_hosts.json.result | default([]) | length == 0
+
+- name: Check whether the product catalogue has been refreshed
+  ansible.builtin.stat:
+    path: /var/.mlm_scc_refreshed
+  register: mlm_refresh_marker
+
+- name: Refresh the product catalogue
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/sync/content/{{ item.method }}"
+    method: POST
+    body_format: json
+    body: "{{ item.body | default({}) }}"
+    headers: "{{ mlm_api_headers }}"
+    timeout: "{{ mlm_refresh_timeout }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  loop:
+    - method: synchronizeChannelFamilies
+    - method: synchronizeProducts
+    - method: synchronizeRepositories
+      body:
+        mirrorUrl: ""
+    - method: synchronizeSubscriptions
+  loop_control:
+    label: "{{ item.method }}"
+  register: mlm_refresh
+  until: mlm_refresh is succeeded and (mlm_refresh.json.success | default(false))
+  retries: "{{ mlm_refresh_retries }}"
+  delay: "{{ mlm_refresh_delay }}"
+  when: >-
+    mlm_force_refresh
+    or not mlm_refresh_marker.stat.exists
+    or mlm_credentials_added is not skipped
+
+- name: Mark the product catalogue as refreshed
+  ansible.builtin.file:
+    path: /var/.mlm_scc_refreshed
+    state: touch
+    mode: "0644"
+  become: true
+  when: mlm_refresh is not skipped
+
+- name: List products available for synchronization
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/sync/content/listProducts"
+    method: GET
+    headers: "{{ mlm_api_headers }}"
+    timeout: "{{ mlm_refresh_timeout }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_product_catalog
+  failed_when: not (mlm_product_catalog.json.success | default(false))
+  when: mlm_products | length > 0
+
+# listProducts nests add-ons under 'extensions', so flatten them in to let
+# extensions (Live Patching, Public Cloud Module, ...) be requested by name.
+- name: Flatten the product catalogue
+  ansible.builtin.set_fact:
+    mlm_available_products: "{{ base_products + first_level + second_level }}"
+  vars:
+    base_products: "{{ mlm_product_catalog.json.result }}"
+    first_level: "{{ base_products | map(attribute='extensions') | flatten }}"
+    second_level: "{{ first_level | map(attribute='extensions') | flatten }}"
+  when: mlm_products | length > 0
+
+- name: Match the requested products against the catalogue
+  ansible.builtin.set_fact:
+    mlm_matched_products: >-
+      {{ (mlm_matched_products | default([]))
+         + (mlm_available_products
+            | selectattr('friendly_name', 'equalto', item.name)
+            | selectattr('arch', 'equalto', item.arch | default('x86_64'))
+            | list) }}
+  loop: "{{ mlm_products }}"
+  loop_control:
+    label: "{{ item.name }} ({{ item.arch | default('x86_64') }})"
+  when: mlm_products | length > 0
+
+- name: Fail when a requested product is missing or not entitled
+  ansible.builtin.assert:
+    that:
+      - missing | length == 0
+      - unavailable | length == 0
+    fail_msg: >-
+      {% if missing | length > 0 %}Not found in the catalogue: {{ missing | join(', ') }}.
+      Names must match friendly_name exactly - run
+      'mgrctl exec -- mgr-sync list products' on the server to see them.
+      {% endif %}
+      {% if unavailable | length > 0 %}Not entitled to this server:
+      {{ unavailable | join(', ') }}.{% endif %}
+    quiet: true
+  vars:
+    missing: >-
+      {{ mlm_products | map(attribute='name') | list
+         | difference(mlm_matched_products | default([]) | map(attribute='friendly_name') | list) }}
+    unavailable: >-
+      {{ mlm_matched_products | default([])
+         | selectattr('status', 'equalto', 'unavailable')
+         | map(attribute='friendly_name') | list }}
+  when: mlm_products | length > 0
+
+- name: Identify recommended extensions of the requested products
+  ansible.builtin.set_fact:
+    mlm_recommended_products: >-
+      {{ mlm_matched_products | default([])
+         | map(attribute='extensions') | flatten
+         | selectattr('recommended') | list }}
+  when: mlm_include_recommended | bool
+
+- name: Report the recommended extensions being added
+  ansible.builtin.debug:
+    msg: >-
+      Also adding recommended:
+      {{ mlm_recommended_products | default([]) | map(attribute='friendly_name') | join(', ') }}
+  when:
+    - mlm_include_recommended | bool
+    - mlm_recommended_products | default([]) | length > 0
+
+- name: Collect the channel labels to enable
+  ansible.builtin.set_fact:
+    mlm_channels_to_enable: "{{ (bases + children + mlm_channels) | unique }}"
+  vars:
+    product_channels: "{{ mlm_matched_products | default([]) | map(attribute='channels') | flatten }}"
+    recommended_channels: >-
+      {{ mlm_recommended_products | default([])
+         | map(attribute='channels') | flatten }}
+    selected: >-
+      {{ ((product_channels + recommended_channels) | rejectattr('optional') | list)
+         + (product_channels | selectattr('installer_updates') | list) }}
+    bases: "{{ selected | selectattr('parent', 'equalto', 'BASE') | map(attribute='label') | list }}"
+    children: "{{ selected | rejectattr('parent', 'equalto', 'BASE') | map(attribute='label') | list }}"
+
+- name: Enable channels
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/sync/content/addChannels"
+    method: POST
+    body_format: json
+    body:
+      channelLabel: "{{ item }}"
+      mirrorUrl: ""
+    headers: "{{ mlm_api_headers }}"
+    timeout: "{{ mlm_refresh_timeout }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  loop: "{{ mlm_channels_to_enable }}"
+  register: mlm_channels_enabled
+  failed_when: not (mlm_channels_enabled.json.success | default(false))
+  when: mlm_channels_to_enable | length > 0
+
+- name: Collect the enabled channel labels
+  ansible.builtin.set_fact:
+    mlm_enabled_channels: "{{ mlm_channels_enabled.results | map(attribute='json.result') | flatten | unique }}"
+  when: mlm_channels_to_enable | length > 0
+
+- name: Schedule the initial repository synchronization
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/channel/software/syncRepo"
+    method: POST
+    body_format: json
+    body:
+      channelLabels: "{{ mlm_enabled_channels }}"
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_sync_scheduled
+  failed_when: not (mlm_sync_scheduled.json.success | default(false))
+  when:
+    - mlm_sync_channels
+    - mlm_enabled_channels | default([]) | length > 0
+
+- name: Log out of the MLM API
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/auth/logout"
+    method: POST
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"

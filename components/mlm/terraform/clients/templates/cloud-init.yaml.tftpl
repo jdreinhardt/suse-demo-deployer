@@ -1,0 +1,6 @@
+#cloud-config
+hostname: "${hostname}"
+fqdn: "${fqdn}"
+
+ssh_authorized_keys:
+  - "${mlm_bootstrap_public_key}"

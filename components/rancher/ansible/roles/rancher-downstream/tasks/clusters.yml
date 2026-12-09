@@ -1,0 +1,94 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Create every downstream cluster record on the Rancher server and collect the
+# registration command each one hands out. Runs once for the whole play,
+# delegated to the Rancher server; run_once facts apply to every host in the
+# play, so each node then reads its own cluster's command below.
+
+- name: Create downstream cluster records and collect registration commands
+  run_once: true
+  delegate_to: "{{ groups['rancher_server'][0] }}"
+  delegate_facts: false
+  block:
+    # An empty rkeConfig is what makes this a *custom* cluster: Rancher
+    # provisions nothing itself and waits for nodes to register, picking K3s
+    # or RKE2 from the version suffix.
+    - name: Apply the provisioning Cluster records
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: |
+          apiVersion: provisioning.cattle.io/v1
+          kind: Cluster
+          metadata:
+            name: {{ item.name }}
+            namespace: fleet-default
+            annotations:
+              field.cattle.io/description: "re:Invent demo - {{ item.distro | upper }}"
+          spec:
+            kubernetesVersion: {{ item.kubernetes_version | default(downstream_k3s_version
+              if item.distro == 'k3s' else downstream_rke2_version, true) }}
+            rkeConfig: {}
+      environment: &kube_env
+        KUBECONFIG: "{{ rancher_server_kubeconfig }}"
+        PATH: "{{ rancher_server_bin_path }}"
+      loop: "{{ rancher_downstream_clusters }}"
+      loop_control:
+        label: "{{ item.name }} ({{ item.distro }})"
+      changed_when: true
+
+    # Three things have to exist before a node can register, and they appear
+    # minutes apart: the c-m-xxxxx cluster ID, the CAPI Cluster object (until
+    # it exists every registration gets "500 machine not found by request"),
+    # and the registration token. The command Rancher 2.15 publishes also
+    # carries a literal {token} placeholder, with the value in the Secret
+    # named by status.tokenSecretName - substituted here, on the server, so
+    # the token never crosses the wire to the controller in the clear.
+    - name: Wait for each cluster's registration command
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          name={{ item.name | quote }}
+          field={{ downstream_node_command_field | quote }}
+          id=$(kubectl get clusters.provisioning.cattle.io "$name" -n fleet-default \
+                 -o jsonpath='{.status.clusterName}' 2>/dev/null || true)
+          [ -n "$id" ] || { echo "cluster id not assigned yet" >&2; exit 1; }
+          kubectl get clusters.cluster.x-k8s.io "$name" -n fleet-default >/dev/null 2>&1 \
+            || { echo "CAPI cluster object not created yet" >&2; exit 1; }
+          crt="clusterregistrationtokens.management.cattle.io/default-token"
+          # Rancher publishes this with a leading space. Command substitution
+          # strips trailing newlines but not leading blanks, so the curl*
+          # check below never matched without this. Anchored so the command's
+          # own internal spacing ("sudo  sh") survives.
+          cmd=$(kubectl get "$crt" -n "$id" -o jsonpath="{.status.$field}" 2>/dev/null \
+                  | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true)
+          case "$cmd" in
+            curl*) ;;
+            *) echo "registration command not published yet" >&2; exit 1 ;;
+          esac
+          case "$cmd" in
+            *'{token}'*)
+              sec=$(kubectl get "$crt" -n "$id" -o jsonpath='{.status.tokenSecretName}' 2>/dev/null || true)
+              [ -n "$sec" ] || { echo "token secret not named yet" >&2; exit 1; }
+              tok=$(kubectl get secret "$sec" -n "$id" -o jsonpath='{.data.token}' 2>/dev/null | base64 -d)
+              [ -n "$tok" ] || { echo "token secret empty" >&2; exit 1; }
+              cmd=${cmd//\{token\}/$tok} ;;
+          esac
+          printf '%s\n' "$cmd"
+        executable: /bin/bash
+      environment: *kube_env
+      loop: "{{ rancher_downstream_clusters }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: downstream_commands
+      until: downstream_commands is not failed
+      retries: "{{ (downstream_registration_timeout | int / 10) | int }}"
+      delay: 10
+      changed_when: false
+      no_log: true
+
+    - name: Map each cluster to its registration command
+      ansible.builtin.set_fact:
+        downstream_registration_commands: >-
+          {{ dict(rancher_downstream_clusters | map(attribute='name')
+                  | zip(downstream_commands.results | map(attribute='stdout'))) }}
+      no_log: true

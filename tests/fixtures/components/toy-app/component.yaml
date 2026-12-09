@@ -1,0 +1,57 @@
+# A stand-in for a product component: a script whose outputs feed a playbook
+# run on localhost, an optional HTTP check, and a destroy step.
+name: toy-app
+version: 1.0.0
+description: Toy application for the local tests
+depends_on: [toy-net]
+
+inputs:
+  message:
+    type: string
+    default: hello
+  url:
+    type: string
+    optional: true
+    description: When set, the check stage waits for it to answer 200
+
+stages:
+  prepare:
+    description: Script with outputs
+    action:
+      script:
+        run: scripts/run.sh
+        args: ["${{ components.toy-net.outputs.cidr }}"]
+
+  configure:
+    description: Playbook on localhost
+    after: [prepare]
+    action:
+      ansible:
+        playbook: ansible/site.yml
+        inventory: ${{ stages.prepare.outputs.inventory_yaml }}
+        extra_vars:
+          toy_message: ${{ inputs.message }}
+
+  check:
+    description: HTTP check
+    after: [configure]
+    when: ${{ inputs.url }}
+    retry: { timeout: 4s, interval: 1s }
+    action:
+      http:
+        url: ${{ inputs.url }}
+
+destroy:
+  cleanup:
+    before: [prepare]
+    action:
+      script:
+        run: scripts/run.sh
+        args: [cleanup]
+
+hosts:
+  local: ${{ stages.prepare.outputs.inventory_yaml }}
+
+show:
+  Seen CIDR: ${{ stages.prepare.outputs.seen }}
+  Message file: { file: message.txt }

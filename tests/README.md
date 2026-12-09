@@ -1,0 +1,70 @@
+# Tests
+
+```
+uv pip install --group dev        # pytest, pytest-asyncio, pytest-cov, moto and ruff, into the project's venv
+.venv/bin/pytest                  # every tier but live
+.venv/bin/pytest tests/unit       # one tier
+.venv/bin/pytest --cov=suse_demo       # with coverage
+.venv/bin/ruff check src scripts tests
+```
+
+| Folder | Tier | Needs |
+|---|---|---|
+| `unit/` | pure functions on fixture data | nothing |
+| `local/` | the real CLI on toy components | `tofu`, `ansible-playbook`, `git` |
+| `aws/` | AWS code against moto and stand-in clients | nothing |
+| `live/` | a real deploy; **costs money** | AWS credentials; `-m live` and `SUSE_DEMO_LIVE=1` |
+
+Every test runs with its own HOME, `XDG_CACHE_HOME` and `XDG_CONFIG_HOME`,
+and an AWS configuration with no credentials (`conftest.py`), so nothing
+touches `~/.cache/suse-demo`, `~/.config/suse-demo/trust.json` or an AWS account
+unless a live test is asked for.
+
+`builders.py` writes environment files and components: the `workspace`
+fixture is a project folder with `envs/`, as the current directory, and
+`workspace.component(...)` puts a component under `src/` that an environment
+uses with `{"src": "<name>"}`.
+
+The local tier runs `suse-demo` in-process on the toy components in
+`fixtures/components/` (`toy-net`, a `terraform_data` module; `toy-app`, a
+script, a playbook on localhost and an http check). `local/conftest.py`
+fakes STS `GetCallerIdentity` and fails any test that opens another boto3
+client; `project.demo(...)` returns the exit code and output the way
+`main()` reports errors, and `project.runs()` lists what the toy scripts
+recorded. It skips itself without `tofu` or `git`.
+
+The TUI is tested headless with Textual's Pilot (`app.run_test()`; the
+tests are `async`, run by pytest-asyncio). The wizard and home screen are in
+the unit tier, with `lookups` stubbed offline unless a test says otherwise;
+the environment screen is in the local tier and runs the toy components for
+real, following each stage's row as `on_status` reports it. Tests press
+buttons with `Button.press()` rather than `pilot.click`, since two clicks on
+one spot in quick succession count as a double click, which a button ignores.
+
+The aws tier runs inside moto's `mock_aws` with fake credentials. Where moto
+has no model of a service, a test hands the code a stand-in client with the
+`clients` fixture (`clients.add("cloudtrail", FakeTrail(...), "us-east-1")`);
+every other client is moto's. Its CLI tests use script-only components,
+since OpenTofu's S3 backend cannot reach moto.
+
+The live tier deploys for real and **costs money**, so it runs only when
+asked for twice:
+
+```
+SUSE_DEMO_LIVE=1 SUSE_DEMO_LIVE_FROM=<env> .venv/bin/pytest -m live
+```
+
+`SUSE_DEMO_LIVE_FROM` names an environment file whose `aws:` (region, key pair,
+private key, profile), `state:`, `network.admin_cidrs` and `tags:` it
+borrows; the test's own environment is `livetest`, and the borrowed one is
+not touched. `admin_cidrs` must include this machine's address, since the
+test fetches the page and Ansible connects over SSH. The credentials are
+resolved once, before each test gets its own HOME, and passed on as
+environment variables, so they must last the run (about 8 minutes, up to half an hour when
+CloudTrail lags). With an
+S3 backend the test also plays a second machine. It refuses to start while
+anything of `livetest` still runs, and after a failure it takes everything
+down and sweeps; if that fails too, it prints where the environment file is.
+
+The plan, and what each tier covers, is in
+[docs/DESIGN.md](../docs/DESIGN.md#before-phase-4-loose-ends-then-a-test-suite).

@@ -1,0 +1,13 @@
+#SPDX-License-Identifier: MIT-0
+galaxy_info:
+  author: Derek Reinhardt
+  description: Install Rancher Prime on single-node K3s
+  company: SUSE
+  license: MIT-0
+  min_ansible_version: "2.14"
+  galaxy_tags:
+    - rancher
+    - kubernetes
+    - k3s
+
+dependencies: []

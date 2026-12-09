@@ -1,0 +1,182 @@
+---
+# SUSE Application Collection charts on the downstream clusters, deployed by
+# Fleet from the Rancher server: one HelmOp per chart in fleet-default, which
+# Fleet installs straight from the AppCo OCI registry. No Git repository.
+#
+# AppCo needs credentials twice, and a Rancher UI install supplies only one:
+#
+#   * appco-helm (basic-auth) lets Fleet pull the chart from
+#     dp.apps.rancher.io. HelmOp's helmSecretName.
+#   * application-collection (dockerconfigjson) lets each cluster pull the
+#     images. Fleet copies it into every target cluster (downstreamResources),
+#     and every chart gets global.imagePullSecrets pointing at it.
+#
+# The rest of what makes a chart work goes in appco_default_charts below, so
+# it is not rediscovered by hand: AppCo's cert-manager ships with its CRDs
+# turned off, and postgresql needs fsGroup to write to its volume.
+- name: Deploy Application Collection charts with Fleet
+  hosts: rancher_server
+  become: true
+  gather_facts: false
+
+  vars:
+    kube_env: &kube_env
+      KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      PATH: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+    appco_registry: dp.apps.rancher.io
+    appco_pull_secret: application-collection
+    appco_ready_timeout: 900
+    appco_default_charts:
+      cert-manager:
+        namespace: cert-manager
+        values:
+          crds: { enabled: true, keep: true }
+      # Its 8 GiB claim needs a default storage class on every target: K3s
+      # has local-path, EKS has gp3, and the rancher component puts Longhorn
+      # on RKE2 clusters unless their storage is none.
+      postgresql:
+        namespace: postgresql
+        values:
+          podSecurityContext: { fsGroup: 1000 }
+    # Defaults, then the environment file's entries over them, then the
+    # entries switched off removed.
+    appco_merged: "{{ appco_default_charts | combine(appco_charts | default({}, true), recursive=true) }}"
+    appco_selected: "{{ appco_merged | dict2items | rejectattr('value.enabled', 'defined') | list
+      + appco_merged | dict2items | selectattr('value.enabled', 'defined') | selectattr('value.enabled') | list }}"
+
+  tasks:
+    - name: Wait for the Rancher server
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Store the AppCo credentials in fleet-default
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: appco-helm
+            namespace: fleet-default
+          type: kubernetes.io/basic-auth
+          stringData:
+            username: {{ appco_username | to_json }}
+            password: {{ appco_token | to_json }}
+          ---
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: {{ appco_pull_secret }}
+            namespace: fleet-default
+          type: kubernetes.io/dockerconfigjson
+          stringData:
+            .dockerconfigjson: {{ {'auths': {appco_registry: {'username': appco_username, 'password': appco_token, 'auth': (appco_username ~ ':' ~ appco_token) | b64encode}}} | to_json | to_json }}
+      environment: *kube_env
+      changed_when: true
+      no_log: true
+
+    # Targets: the chart's clusters, else the component's, else every
+    # cluster in fleet-default (the downstream ones; local is in fleet-local).
+    - name: Create a HelmOp per chart
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: "{{ appco_helmop | to_json }}"
+      vars:
+        appco_targets: "{{ item.value.clusters | default(appco_clusters, true) | default([], true) }}"
+        appco_helmop:
+          apiVersion: fleet.cattle.io/v1alpha1
+          kind: HelmOp
+          metadata:
+            name: "appco-{{ item.key }}"
+            namespace: fleet-default
+            labels:
+              demo/component: appco
+          spec:
+            defaultNamespace: "{{ item.value.namespace | default(item.key, true) }}"
+            helmSecretName: appco-helm
+            downstreamResources:
+              - kind: Secret
+                name: "{{ appco_pull_secret }}"
+            # An OCI chart goes in repo, with chart empty: Fleet refuses a
+            # chart that is not a tarball URL unless repo is set.
+            helm:
+              releaseName: "{{ item.key }}"
+              repo: "{{ item.value.chart | default('oci://' ~ appco_registry ~ '/charts/' ~ item.key, true) }}"
+              version: "{{ item.value.version | default('', true) }}"
+              values: "{{ item.value['values'] | default({}, true) | combine({'global': {'imagePullSecrets': [appco_pull_secret]}}, recursive=true) }}"
+            targets: >-
+              {{ [{'clusterSelector': {}}] if appco_targets | length == 0
+              else appco_targets | map('community.general.dict_kv', 'clusterName') | list }}
+      environment: *kube_env
+      loop: "{{ appco_selected }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: appco_apply
+      changed_when: "'unchanged' not in appco_apply.stdout"
+
+    # A chart dropped from the environment file, or set to enabled: false,
+    # is removed: Fleet uninstalls its release from every cluster.
+    - name: Remove charts no longer listed
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          keep=" {{ appco_selected | map(attribute='key') | map('regex_replace', '^', 'appco-') | join(' ') }} "
+          for h in $(kubectl -n fleet-default get helmops.fleet.cattle.io -l demo/component=appco -o name); do
+            name=${h##*/}
+            case "$keep" in *" $name "*) ;; *) kubectl -n fleet-default delete "$h" --wait=true --timeout=300s; echo "removed $name";; esac
+          done
+        executable: /bin/bash
+      environment: *kube_env
+      register: appco_pruned
+      changed_when: "'removed' in appco_pruned.stdout"
+
+    # Fleet first accepts a HelmOp (it can read the chart), then reports
+    # readiness as ready/desired bundle deployments. A refusal is final, so
+    # it fails here at once with Fleet's reason.
+    - name: Check Fleet accepted each chart
+      ansible.builtin.command:
+        cmd: >-
+          kubectl -n fleet-default get helmops.fleet.cattle.io appco-{{ item.key }}
+          -o 'jsonpath={.status.conditions[?(@.type=="Accepted")].status} {.status.conditions[?(@.type=="Accepted")].message}'
+      environment: *kube_env
+      loop: "{{ appco_selected }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: appco_accepted
+      until: appco_accepted.stdout | trim | length > 0
+      retries: 12
+      delay: 5
+      failed_when: appco_accepted.stdout is match('False')
+      changed_when: false
+
+    # One wait for all of them, so the timeout is the whole stage's. A chart
+    # stuck below desired is usually a pod that cannot start, or a cluster
+    # that cannot reach the registry: the message column says which.
+    - name: Wait for the charts to be ready on every target
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          pending=""
+          for h in {{ appco_selected | map(attribute='key') | map('regex_replace', '^', 'appco-') | map('quote') | join(' ') }}; do
+            got=$(kubectl -n fleet-default get helmops.fleet.cattle.io "$h" \
+                    -o jsonpath='{.status.summary.ready}/{.status.summary.desiredReady}')
+            ready=${got%/*}; want=${got#*/}
+            if [ -z "$ready" ] || [ -z "$want" ] || [ "$want" = 0 ] || [ "$ready" != "$want" ]; then
+              msg=$(kubectl -n fleet-default get helmops.fleet.cattle.io "$h" -o jsonpath='{.status.display.message}')
+              pending="$pending
+            $h $got $msg"
+            fi
+          done
+          [ -z "$pending" ] || { echo "not ready:$pending" >&2; exit 1; }
+          echo "all charts ready"
+        executable: /bin/bash
+      environment: *kube_env
+      register: appco_ready
+      until: appco_ready is not failed
+      retries: "{{ (appco_ready_timeout / 15) | int }}"
+      delay: 15
+      changed_when: false
+
+    - name: Results
+      ansible.builtin.debug:
+        msg: "{{ appco_selected | map(attribute='key') | join(', ') }}: ready on every target cluster."

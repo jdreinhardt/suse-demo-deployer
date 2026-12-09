@@ -1,0 +1,56 @@
+# yaml-language-server: $schema=../../docs/component.schema.json
+name: networking
+version: 1.0.0
+requires_tool: ">=0.1"
+description: VPC with a subnet per tier, a NAT gateway, and private forward and reverse DNS zones
+providers: [aws]
+
+# What one deployment of this component uses, checked by 'suse-demo validate'
+# against the region's quotas.
+quotas:
+  vpcs: 1
+  eips: 1     # the NAT gateway
+
+# AWS actions OpenTofu needs to create, refresh and destroy this component's
+# resources; validate and up check them (see README, "AWS permissions").
+# Collected from CloudTrail for a test deploy, plus what CloudTrail does not
+# log: iam:PassRole and tag-on-create (ec2:CreateTags and the like).
+permissions:
+  ec2: [CreateVpc, DeleteVpc, DescribeVpcs, DescribeVpcAttribute, ModifyVpcAttribute,
+    DescribeRegions, CreateSubnet, DeleteSubnet, DescribeSubnets,
+    ModifySubnetAttribute, CreateInternetGateway, AttachInternetGateway,
+    DetachInternetGateway, DeleteInternetGateway, DescribeInternetGateways,
+    CreateNatGateway, DeleteNatGateway, DescribeNatGateways, CreateRouteTable,
+    DeleteRouteTable, DescribeRouteTables, AssociateRouteTable, DisassociateRouteTable,
+    CreateRoute, ReplaceRoute, DeleteRoute, CreateSecurityGroup, DeleteSecurityGroup,
+    DescribeSecurityGroups, DescribeSecurityGroupRules, AuthorizeSecurityGroupIngress,
+    AuthorizeSecurityGroupEgress, RevokeSecurityGroupIngress,
+    RevokeSecurityGroupEgress, CreateManagedPrefixList, DeleteManagedPrefixList,
+    DescribeManagedPrefixLists, GetManagedPrefixListEntries, ModifyManagedPrefixList,
+    DescribePrefixLists, CreateVpcEndpoint, DeleteVpcEndpoints, DescribeVpcEndpoints,
+    ModifyVpcEndpoint, DescribeVpcEndpointServices, DescribeNetworkAcls,
+    DescribeNetworkInterfaces, DescribeInstances, AllocateAddress, AssociateAddress,
+    DisassociateAddress, ReleaseAddress, DescribeAddresses, DescribeAddressesAttribute,
+    CreateTags, DeleteTags]
+  route53: [CreateHostedZone, DeleteHostedZone, ChangeResourceRecordSets, GetChange,
+    GetHostedZone, ListResourceRecordSets, ChangeTagsForResource, ListTagsForResource]
+
+inputs:
+  harvester_availability_zone:
+    type: string
+    optional: true
+    only_with: [harvester]
+    description: >-
+      Availability zone for the Harvester subnet. It must offer the Harvester
+      instance type; unset lets AWS choose.
+
+stages:
+  vpc:
+    description: VPC, subnets, NAT gateway, security groups and DNS zones
+    action:
+      terraform:
+        module: terraform
+        vars:
+          private_domain_name: ${{ env.network.domain }}
+          ssh_allowed_ips: ${{ env.network.admin_cidrs }}
+          harvester_availability_zone: ${{ inputs.harvester_availability_zone }}

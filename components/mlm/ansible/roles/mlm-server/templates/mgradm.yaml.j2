@@ -1,0 +1,31 @@
+{{ ansible_managed | comment }}
+# Consumed by 'mgradm -c ... install podman'. Every key here has a --flag
+# equivalent, but the flags put secrets in the process table, so the
+# documentation recommends a 0600 config file instead. Removed once the
+# install finishes.
+#
+# Values are JSON-encoded so generated passwords containing YAML-significant
+# characters ({, [, #, *, &, leading -) round-trip intact.
+ssl:
+  password: {{ ssl_password | to_json }}
+organization: {{ mlm_organization | to_json }}
+admin:
+  login: {{ mlm_admin_login | to_json }}
+  password: {{ admin_password | to_json }}
+  firstName: {{ mlm_admin_first_name | to_json }}
+  lastName: {{ mlm_admin_last_name | to_json }}
+  email: {{ mlm_admin_email | to_json }}
+{% if mlm_email_from | length > 0 %}
+emailFrom: {{ mlm_email_from | to_json }}
+{% endif %}
+{% if mlm_timezone | length > 0 %}
+tz: {{ mlm_timezone | to_json }}
+{% endif %}
+{% if mlm_scc_username | length > 0 %}
+# BYOS only: mgradm uses these to authenticate against registry.suse.com. They
+# are NOT added as organization (mirror) credentials - setup.yml does that
+# separately through sync.content.addCredentials.
+scc:
+  user: {{ mlm_scc_username | to_json }}
+  password: {{ mlm_scc_password | to_json }}
+{% endif %}

@@ -1,0 +1,26 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Poll Rancher, not Harvester: the question is whether the cattle-cluster-agent
+# has come up on Harvester and connected back, which only Rancher can answer.
+# Delegated to the Rancher server, so it uses that host's kubeconfig.
+#
+# Slow by nature. The agent has to be scheduled, pull rancher/rancher-agent
+# from docker.io and establish its tunnel before the cluster leaves Pending.
+
+- name: Wait for the imported cluster to report Ready
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      kubectl get clusters.management.cattle.io \
+        {{ hostvars[groups['rancher_server'][0]].harvester_cluster_id | quote }} \
+        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+    executable: /bin/bash
+  delegate_to: "{{ groups['rancher_server'][0] }}"
+  environment:
+    KUBECONFIG: "{{ rancher_server_kubeconfig }}"
+    PATH: "{{ rancher_server_bin_path }}"
+  register: harvester_ready
+  until: harvester_ready.stdout | trim == "True"
+  retries: "{{ (harvester_ready_timeout | int / 15) | int }}"
+  delay: 15
+  changed_when: false

@@ -1,0 +1,126 @@
+#SPDX-License-Identifier: MIT-0
+---
+# RKE2 as Rancher's own local cluster. Not a downstream cluster.
+
+- name: Check whether RKE2 is already installed
+  ansible.builtin.command:
+    cmd: systemctl is-active rke2-server
+  register: rke2_active
+  changed_when: false
+  # Non-zero covers both "not running" and "no such unit".
+  failed_when: false
+
+# INSTALL_RKE2_METHOD=rpm is set explicitly rather than left to the
+# installer's own detection. The installer only picks rpm by itself when
+# ID=sles, VERSION_ID=16 and VARIANT_ID=server - a SLE Micro host falls
+# through to the tarball method, which lands in /opt/rke2 and needs a reboot
+# before it is globally readable and persistent. Asking for rpm instead means
+# zypper on SLES and transactional-update on SLE Micro, and the reboot below
+# is what activates it there.
+- name: Install RKE2 {{ rke2_version }} ({{ rke2_install_method }} method)
+  ansible.builtin.shell:
+    cmd: curl -sfL https://get.rke2.io | sh -
+    executable: /bin/bash
+  environment:
+    INSTALL_RKE2_VERSION: "{{ rke2_version }}"
+    INSTALL_RKE2_METHOD: "{{ rke2_install_method }}"
+    INSTALL_RKE2_TYPE: server
+  when: rke2_active.stdout | trim != "active"
+  changed_when: true
+
+- ansible.builtin.import_tasks: reboot.yml
+
+# Built as a mapping and merged with rke2_extra_config rather than written as
+# fixed text, so any rke2-server setting can be passed in and a caller can
+# override one of these three without editing the role.
+- name: Build the RKE2 server configuration
+  ansible.builtin.set_fact:
+    rke2_config_content: >-
+      {{
+        {
+          'write-kubeconfig-mode': '0644',
+          'node-name': 'rancher',
+          'tls-san': [rancher_hostname, ansible_host, rancher_private_ip] | unique,
+        } | combine(rke2_extra_config | default({}), recursive=true)
+      }}
+
+- name: Write the RKE2 server configuration
+  ansible.builtin.copy:
+    content: "# Managed by the rancher-server Ansible role.\n{{ rke2_config_content | to_nice_yaml }}"
+    dest: /etc/rancher/rke2/config.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  register: rke2_config
+
+- name: Enable and start rke2-server
+  ansible.builtin.systemd_service:
+    name: rke2-server
+    state: "{{ 'restarted' if rke2_config is changed and rke2_active.stdout | trim == 'active' else 'started' }}"
+    enabled: true
+    daemon_reload: true
+
+# `kubectl wait` rather than a jsonpath query: the command module shlex-splits
+# its cmd string, which strips the inner double quotes out of a jsonpath like
+# [?(@.type=="Ready")] and leaves kubectl with an unparseable template. The
+# wait subcommand needs no quoting, and blocks server-side instead of polling.
+# Still wrapped in a retry, because it errors rather than waits if the node
+# object does not exist yet.
+- name: Wait for the RKE2 node to report Ready
+  ansible.builtin.command:
+    cmd: kubectl wait --for=condition=Ready node/rancher --timeout=60s
+  environment: &kube_env
+    KUBECONFIG: "{{ rancher_kubeconfig }}"
+    PATH: "{{ rancher_bin_path }}"
+  register: rke2_node_ready
+  until: rke2_node_ready.rc == 0
+  retries: 10
+  delay: 15
+  changed_when: false
+
+# Rancher serves its UI through an Ingress regardless of where the certificate
+# comes from - with tls source "rancher" it is the same ingress carrying a
+# self-signed cert - so this is not specific to the Let's Encrypt path. RKE2
+# deploys the controller itself, so this waits for it rather than installing
+# anything; without the wait, the /ping check later races its start-up.
+- name: Wait for the bundled ingress controller ({{ rke2_ingress_daemonset }})
+  ansible.builtin.command:
+    cmd: kubectl -n kube-system rollout status daemonset/{{ rke2_ingress_daemonset }} --timeout=300s
+  environment: *kube_env
+  register: rke2_ingress_ready
+  # The daemonset is created by a HelmChart job a little after the node goes
+  # Ready, so rollout status can arrive before the object exists.
+  until: rke2_ingress_ready.rc == 0
+  retries: 10
+  delay: 15
+  changed_when: false
+
+- name: Confirm a default IngressClass exists for Rancher's Ingress to claim
+  ansible.builtin.command:
+    cmd: kubectl get ingressclass -o jsonpath={.items[*].metadata.name}
+  environment: *kube_env
+  register: rke2_ingressclasses
+  changed_when: false
+  failed_when: rke2_ingressclasses.stdout | trim | length == 0
+
+- name: Check whether Helm is already installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/helm
+  register: helm_binary
+
+# The installer drops the binary in /usr/local/bin and then verifies it with
+# `command -v helm`. Under become the PATH is /usr/sbin:/usr/bin:/sbin:/bin,
+# which does not include /usr/local/bin, so that check fails and the script
+# exits 1 with "helm not found. Is /usr/local/bin on your $PATH?" - after
+# having installed it correctly. The environment below is only so the
+# script's own verification can see what it just wrote.
+#
+# Its "[WARNING] Could not find git" is expected and harmless: git is only
+# needed for helm plugins, which nothing here installs.
+- name: Install Helm
+  ansible.builtin.shell:
+    cmd: curl -sfL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+    executable: /bin/bash
+  environment: *kube_env
+  when: not helm_binary.stat.exists
+  changed_when: true

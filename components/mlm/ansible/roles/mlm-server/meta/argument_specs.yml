@@ -1,0 +1,116 @@
+argument_specs:
+  main:
+    short_description: Configures and install Multi-Linux Manager
+    options:
+      data_disk_size:
+        type: str
+        required: true
+        description: Size of the data disk in GB (e.g. "150G")
+      db_disk_size:
+        type: str
+        required: true
+        description: Size of the database disk in GB (e.g. "50G")
+      db_disk_enabled:
+        type: bool
+        required: true
+        description: Whether a separate database disk was provisioned
+      mlm_admin_login:
+        type: str
+        default: admin
+        description: Login of the first administrator account
+      mlm_admin_first_name:
+        type: str
+        default: MLM
+        description: First name of the first administrator account
+      mlm_admin_last_name:
+        type: str
+        default: Administrator
+        description: Last name of the first administrator account
+      mlm_admin_email:
+        type: str
+        default: admin@example.com
+        description: Email address of the first administrator account
+      mlm_organization:
+        type: str
+        default: SUSE Demo
+        description: Name of the first organization
+      mlm_email_from:
+        type: str
+        default: ""
+        description: Sender address for notification mail. Empty leaves the mgradm default.
+      mlm_timezone:
+        type: str
+        default: UTC
+        description: Time zone of the server container. Empty leaves the mgradm default.
+      mlm_setup_enabled:
+        type: bool
+        default: true
+        description: Run the post-install setup (credentials, catalogue refresh, channels)
+      mlm_scc_username:
+        type: str
+        default: ""
+        description: >
+          SUSE Customer Center organization (mirror) credentials username.
+          Needed on PAYG as well as BYOS: the cloud entitlement covers neither
+          the client tools required to bootstrap clients nor content for any
+          architecture other than the server's own. A basic account suffices.
+      mlm_scc_password:
+        type: str
+        default: ""
+        description: SUSE Customer Center organization (mirror) credentials password
+      mlm_products:
+        type: list
+        elements: dict
+        default: []
+        description: Products whose channels should be enabled
+        options:
+          name:
+            type: str
+            required: true
+            description: Product friendly_name, exactly as reported by MLM
+          arch:
+            type: str
+            default: x86_64
+            description: Product architecture
+      mlm_include_recommended:
+        type: bool
+        default: true
+        description: >
+          Also enable extensions the catalogue marks as recommended, matching
+          what the WebUI and mgr-sync do by default. Client tools arrive this
+          way and are required for client registration.
+      mlm_channels:
+        type: list
+        elements: str
+        default: []
+        description: Channel labels to enable in addition to those implied by mlm_products
+      mlm_sync_channels:
+        type: bool
+        default: true
+        description: Schedule an immediate reposync for every channel that gets enabled
+      mlm_payg_trigger:
+        type: bool
+        description: >
+          Register the localhost PAYG connection to run PaygUpdateAuthTask
+          immediately instead of waiting for its ten minute cron. Defaults to
+          true when no SCC credentials are set (i.e. on PAYG instances).
+      mlm_force_refresh:
+        type: bool
+        default: false
+        description: Refresh the product catalogue even if it has already been refreshed
+      mlm_refresh_retries:
+        type: int
+        default: 6
+        description: Attempts to make at the catalogue refresh before giving up
+      mlm_refresh_delay:
+        type: int
+        default: 60
+        description: Seconds between catalogue refresh attempts
+      mlm_refresh_timeout:
+        type: int
+        default: 1800
+        description: Seconds to allow for each catalogue refresh API call
+      mlm_api_validate_certs:
+        type: bool
+        default: true
+        description: Validate the server certificate when calling the MLM API

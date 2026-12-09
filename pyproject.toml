@@ -1,0 +1,65 @@
+[project]
+name = "suse-demo-deployer"
+version = "0.1.0"
+description = "Deploys SUSE demo environments on AWS from one YAML file per environment"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "ansible-core>=2.18",
+    "boto3[crt]>=1.40",
+    "click>=8.1",
+    "jsonschema>=4.23",
+    "pyyaml>=6.0",
+    "rich>=13.9",
+    "ruamel.yaml>=0.18",
+    "textual>=1.0",
+]
+
+[project.scripts]
+suse-demo = "suse_demo.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/suse_demo"]
+
+# Bundled components, the image catalog and the Ansible settings ship inside
+# the wheel as suse_demo/_data; hatch_build.py packs only files git tracks.
+[tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/suse_demo", "components", "catalog", "ansible.cfg", "requirements.yml", "hatch_build.py", "README.md", "pyproject.toml"]
+
+# Tests: uv pip install --group dev, then pytest (see tests/README.md).
+[dependency-groups]
+dev = [
+    "moto[ec2,s3,iam,sts,ssm,resourcegroupstaggingapi,route53]>=5.1",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "-ra --strict-markers -m 'not live'"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "local: runs the real CLI with tofu, ansible-playbook and git; no AWS",
+    "aws: AWS code against moto or botocore stubs; no AWS",
+    "live: deploys to AWS and costs money; needs -m live and SUSE_DEMO_LIVE=1",
+]
+filterwarnings = ["error::DeprecationWarning:suse_demo.*"]
+
+[tool.ruff]
+line-length = 140
+target-version = "py311"
+
+[tool.ruff.lint]
+# Errors and likely bugs, plus import order and modern syntax; not style.
+select = ["E4", "E7", "E9", "F", "B", "I", "UP"]

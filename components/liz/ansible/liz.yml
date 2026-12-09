@@ -1,0 +1,104 @@
+---
+# Liz, the SUSE AI Assistant: the rancher-ai-agent chart (the backend) and the
+# rancher-ai-ui extension (the chat panel in Rancher's UI), on the Rancher
+# server's own cluster.
+#
+# Installed with helm, with the LLM settings as chart values: the catalog
+# refuses the agent chart on a newer Rancher (stale version annotations), and
+# settings made in Rancher's UI are lost on a reinstall. See
+# docs/decisions/0006-liz-installed-with-helm.md.
+- name: Install Liz
+  hosts: rancher_server
+  become: true
+  gather_facts: false
+
+  vars:
+    kube_env: &kube_env
+      KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+      PATH: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+    liz_namespace: cattle-ai-agent-system
+    liz_agent_chart: oci://registry.suse.com/rancher/charts/rancher-ai-agent
+    liz_ui_repo_git: https://github.com/rancher/rancher-ai-ui
+    liz_ui_repo_helm: https://rancher.github.io/rancher-ai-ui
+    liz_region: "{{ liz_bedrock_region | default(liz_default_region, true) }}"
+
+  tasks:
+    - name: Wait for the Rancher server
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+    - name: Make a temporary folder for the values
+      ansible.builtin.tempfile:
+        state: directory
+        suffix: liz
+      register: liz_tmp
+
+    - name: Install the agent
+      block:
+        # A file, not --set: the token would otherwise show in the process
+        # list and in Ansible's command echo.
+        - name: Write the agent values
+          ansible.builtin.copy:
+            dest: "{{ liz_tmp.path }}/values.yaml"
+            mode: "0600"
+            content: "{{ liz_values | to_nice_yaml }}"
+          vars:
+            liz_values:
+              activeLlm: bedrock
+              bedrockLlmModel: "{{ liz_model }}"
+              awsBedrock:
+                bearerToken: "{{ liz_bedrock_token }}"
+                region: "{{ liz_region }}"
+              mcp:
+                readOnly: false
+          no_log: true
+
+        - name: Install rancher-ai-agent {{ liz_agent_version }}
+          ansible.builtin.command:
+            cmd: >-
+              helm upgrade --install rancher-ai-agent {{ liz_agent_chart }}
+              --version {{ liz_agent_version }}
+              --namespace {{ liz_namespace }} --create-namespace
+              -f {{ liz_tmp.path }}/values.yaml
+              --wait --timeout 300s
+          environment: *kube_env
+          changed_when: true
+      always:
+        - name: Remove the values
+          ansible.builtin.file:
+            path: "{{ liz_tmp.path }}"
+            state: absent
+
+    # The same two steps as the Harvester extension: the ClusterRepo puts it
+    # one click away under Extensions -> Available whatever happens next, and
+    # the helm install is that chart installed without the click.
+    - name: Add the extension's repository to Rancher
+      ansible.builtin.command:
+        cmd: kubectl apply -f -
+        stdin: |
+          apiVersion: catalog.cattle.io/v1
+          kind: ClusterRepo
+          metadata:
+            name: rancher-ai-ui
+          spec:
+            gitRepo: {{ liz_ui_repo_git }}
+            gitBranch: gh-pages
+      environment: *kube_env
+      register: liz_repo
+      changed_when: "'unchanged' not in liz_repo.stdout"
+
+    - name: Install the rancher-ai-ui {{ liz_ui_version }} extension
+      ansible.builtin.command:
+        cmd: >-
+          helm upgrade --install rancher-ai-ui rancher-ai-ui
+          --repo {{ liz_ui_repo_helm }} --version {{ liz_ui_version }}
+          --namespace cattle-ui-plugin-system --create-namespace
+          --wait --timeout 300s
+      environment: *kube_env
+      changed_when: true
+
+    - name: Results
+      ansible.builtin.debug:
+        msg:
+          - "Liz is installed: agent {{ liz_agent_version }}, UI {{ liz_ui_version }}, Bedrock model {{ liz_model }} in {{ liz_region }}."
+          - "Reload Rancher's UI to see the assistant. If it answers once and then goes quiet, read the agent's log in {{ liz_namespace }}."

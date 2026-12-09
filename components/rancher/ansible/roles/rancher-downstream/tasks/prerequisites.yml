@@ -1,0 +1,63 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Node prep. Rancher's agent installs the distro itself, so there is very
+# little to do here beyond getting out of its way.
+
+- name: Wait for cloud-init to finish
+  ansible.builtin.command:
+    cmd: cloud-init status --wait
+  changed_when: false
+  failed_when: false
+
+- name: Disable firewalld
+  ansible.builtin.systemd_service:
+    name: firewalld
+    state: stopped
+    enabled: false
+  when: downstream_disable_firewalld | bool
+  failed_when: false
+
+# The registration command is a curl pipe, and K3s/RKE2 want iptables present
+# before their first start.
+#
+# Skipped on a transactional image (SLE Micro), where `zypper install` exits 0
+# without installing anything. Nothing is lost: curl and tar are in the image,
+# and both distros ship their own iptables under /var/lib/rancher/<distro>/bin.
+- name: Install packages the agent needs
+  ansible.builtin.package:
+    name:
+      - curl
+      - tar
+      - iptables
+    state: present
+  when: not (transactional | default(false) | bool)
+
+# br_netfilter first: the net.bridge settings do not exist until it is loaded,
+# and a node that loads it later (K3s does, on start) has systemd re-apply
+# them from sysctl.d at that moment. Loaded now and on every boot.
+- name: Load br_netfilter
+  community.general.modprobe:
+    name: br_netfilter
+    state: present
+    persistent: present
+  failed_when: false
+
+# bridge-nf-call must be 1. With a bridge CNI (K3s's flannel on cni0), a pod
+# asking a Service whose backend is on the same node gets its reply straight
+# across the bridge; at 0 that reply skips netfilter, is never un-DNATed, and
+# the client drops it. The visible symptom is pod DNS timing out through
+# 10.43.0.10 while CoreDNS itself answers, which breaks Fleet's chart
+# downloads and anything else that resolves a name. RKE2's canal routes pods
+# instead of bridging them, so it never showed there.
+- name: Set kernel parameters for Kubernetes
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+    reload: true
+  loop:
+    - { name: net.ipv4.ip_forward, value: "1" }
+    - { name: net.bridge.bridge-nf-call-iptables, value: "1" }
+    - { name: net.bridge.bridge-nf-call-ip6tables, value: "1" }
+  failed_when: false

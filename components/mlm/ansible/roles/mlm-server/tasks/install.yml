@@ -1,0 +1,101 @@
+- name: Check if credentials file exists
+  ansible.builtin.stat:
+    path: "{{ mlm_credentials_file }}"
+  register: credentials_file
+  delegate_to: localhost
+  become: false
+
+- name: Read existing credentials
+  ansible.builtin.set_fact:
+    admin_password: "{{ lookup('file', mlm_credentials_file) | regex_search('Admin Password: (.+)', '\\1') | first }}"
+    ssl_password: "{{ lookup('file', mlm_credentials_file) | regex_search('SSL Password: (.+)', '\\1') | first }}"
+  when: credentials_file.stat.exists
+  delegate_to: localhost
+  no_log: true
+
+- name: Generate admin password
+  set_fact:
+    admin_password: "{{ lookup('community.general.random_string', length=12, min_lower=1, min_upper=1, min_numeric=1, min_special=1, override_special='-_=+!#$()[]') }}"
+  no_log: true
+  when: not credentials_file.stat.exists
+
+- name: Generate ssl password
+  set_fact:
+    ssl_password: "{{ lookup('community.general.random_string', length=12, min_lower=1, min_upper=1, min_numeric=1, min_special=1, override_special='-_=+!#$()[]') }}"
+  no_log: true
+  when: not credentials_file.stat.exists
+
+- name: Save credentials to file
+  ansible.builtin.copy:
+    content: |
+      MLM URL: https://{{ host_fqdn }}
+      MLM IP: {{ host_ip }}
+      Admin Password: {{ admin_password }}
+      SSL Password: {{ ssl_password }}
+
+      /etc/hosts entry:
+      {{ host_ip }}    {{ host_fqdn }}
+    dest: "{{ mlm_credentials_file }}"
+    mode: "0600"
+  delegate_to: localhost
+  become: false
+  when: not credentials_file.stat.exists
+
+- name: Check if Multi-Linux Manager has already been installed
+  ansible.builtin.stat:
+    path: /var/.mlm_installed
+  register: mlm_installed
+
+- name: Write the mgradm install configuration
+  ansible.builtin.template:
+    src: mgradm.yaml.j2
+    dest: /root/mgradm.yaml
+    owner: root
+    group: root
+    mode: "0600"
+  become: true
+  no_log: true
+  when: not mlm_installed.stat.exists
+
+- name: Install Multi-Linux Manager
+  ansible.builtin.command:
+    cmd: "/usr/bin/mgradm -c /root/mgradm.yaml install podman {{ ansible_facts['fqdn'] }}"
+  become: true
+  async: 1500
+  poll: 0
+  register: installmlm
+  when: not mlm_installed.stat.exists
+
+- name: Information
+  ansible.builtin.debug:
+    msg:
+      - "Multi-Linux Manager is now installing."
+      - "Please wait. This process can take several minutes."
+  when: not mlm_installed.stat.exists
+
+- name: "Waiting for install to complete"
+  async_status:
+    jid: "{{installmlm.ansible_job_id}}"
+  register: job_results
+  until: job_results.finished
+  become: true
+  delay: 10
+  retries: 150
+  when: not mlm_installed.stat.exists
+  vars:
+    ansible_become_timeout: 30
+
+- name: Remove the mgradm install configuration
+  ansible.builtin.file:
+    path: /root/mgradm.yaml
+    state: absent
+  become: true
+  when: not mlm_installed.stat.exists
+
+- name: Mark Multi-Linux Manager as installed
+  ansible.builtin.file:
+    path: /var/.mlm_installed
+    state: touch
+    mode: "0644"
+  become: true
+  when: not mlm_installed.stat.exists

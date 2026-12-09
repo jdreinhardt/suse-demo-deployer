@@ -1,0 +1,14 @@
+#SPDX-License-Identifier: MIT-0
+---
+# The import has a side on each cluster, so the role is included by both plays
+# in harvester.yml and dispatches on the group it is running against.
+# Rancher's side has to happen first: it is what produces the registration URL
+# Harvester is then pointed at.
+
+- name: Prepare the Rancher side of the import
+  ansible.builtin.include_tasks: rancher.yml
+  when: "'rancher_server' in group_names"
+
+- name: Register Harvester with Rancher
+  ansible.builtin.include_tasks: harvester.yml
+  when: "'harvester_nodes' in group_names"

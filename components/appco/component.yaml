@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=../../docs/component.schema.json
+name: appco
+version: 1.0.0
+requires_tool: ">=0.1"
+description: SUSE Application Collection charts on the Rancher downstream clusters, through Fleet
+providers: [aws]
+
+# Fleet on the Rancher server deploys them. Clusters that join later (an EKS
+# import, a cluster added to rancher.clusters) get them as they arrive.
+depends_on: [rancher]
+
+inputs:
+  charts:
+    type: map
+    optional: true
+    description: >-
+      Charts keyed by name, merged over the defaults (cert-manager and
+      postgresql, with the values they need to work). Set enabled: false to
+      drop a default.
+    values:
+      type: object
+      properties:
+        enabled: { type: bool, optional: true }
+        chart: { type: string, optional: true }
+        version: { type: string, optional: true }
+        namespace: { type: string, optional: true }
+        values: { type: map, optional: true }
+        clusters: { type: list, optional: true, items: { type: string }, suggest_from: [rancher.clusters, eks.rancher_name] }
+  clusters:
+    type: list
+    optional: true
+    items: { type: string }
+    suggest_from: [rancher.clusters, eks.rancher_name]
+    description: Rancher cluster names to deploy to. Default every downstream cluster.
+
+secrets:
+  appco_username:
+    description: Application Collection user, or service account, name
+  appco_token:
+    description: Application Collection access token for that user
+
+stages:
+  deploy:
+    description: Fleet HelmOps for each chart, then wait for them to be ready
+    action:
+      ansible:
+        playbook: ansible/appco.yml
+        inventory: ${{ components.rancher.outputs.inventory_yaml }}
+        extra_vars:
+          appco_charts: ${{ inputs.charts }}
+          appco_clusters: ${{ inputs.clusters }}
+          appco_username: ${{ secrets.appco_username }}
+          appco_token: ${{ secrets.appco_token }}
+
+destroy:
+  # Fleet uninstalls the releases when their HelmOps go. Only matters for
+  # 'suse-demo down <env> appco'; with Rancher going too, the clusters go anyway.
+  remove:
+    best_effort: true
+    action:
+      ansible:
+        playbook: ansible/appco-remove.yml
+        inventory: ${{ components.rancher.outputs.inventory_yaml }}

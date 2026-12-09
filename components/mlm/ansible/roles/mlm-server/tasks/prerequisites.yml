@@ -1,0 +1,51 @@
+- name: Wait for cloud-init to finish first-boot tasks
+  ansible.builtin.command:
+    cmd: cloud-init status --wait
+  changed_when: false
+
+# cloud-init's manage_etc_hosts puts the FQDN on ::1 as well as 127.0.1.1.
+# Nothing listens on [::1]:443 and connections there hang rather than being
+# refused, so every API call this role and the playbooks after it make to
+# https://<fqdn> waited out Ansible's 30-second timeout on ::1 before falling
+# back to IPv4. Take the FQDN off ::1 in the template too, which cloud-init
+# re-renders /etc/hosts from on every boot.
+- name: Keep the FQDN off the IPv6 loopback
+  ansible.builtin.lineinfile:
+    path: "{{ item.path }}"
+    regexp: "{{ item.regexp }}"
+    state: absent
+  become: true
+  loop:
+    - path: /etc/cloud/templates/hosts.suse.tmpl
+      regexp: '^::1\s+\{\{\s*fqdn\s*\}\}'
+    - path: /etc/hosts
+      regexp: '^::1\s+{{ host_fqdn | regex_escape }}(\s|$)'
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Update all packages
+  community.general.zypper:
+    name: "*"
+    state: latest
+    update_cache: true
+  become: true
+  register: zypper_update
+  until: zypper_update is succeeded
+  retries: 10
+  delay: 30
+
+- name: Check if reboot required
+  ansible.builtin.stat:
+    path: /run/reboot-needed
+  register: need_os_reboot
+
+- block:
+    - name: Reboot
+      ansible.builtin.reboot:
+      become: true
+
+    - name: Wait for system to come back online after reboot
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+  when:
+    - need_os_reboot.stat.exists

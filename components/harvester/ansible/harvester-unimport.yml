@@ -1,0 +1,28 @@
+---
+# Removes the Rancher-side record for the imported Harvester cluster, so a
+# teardown does not leave Rancher showing a cluster that no longer exists.
+#
+# Run by the unimport destroy stage before Terraform destroys the cluster, and
+# best-effort: nothing in the teardown depends on it, and it is skipped when
+# Rancher itself is already gone.
+#
+# Unregistering a cluster that is STAYING up is a different procedure: the
+# Harvester documentation is explicit that its cluster-registration-url has to
+# be reset, and that the import manifest must not simply be deleted from
+# Harvester, because that removes the cattle-system namespace Harvester needs.
+# None of that applies here - the whole cluster is about to be destroyed.
+- name: Remove the Harvester cluster record from Rancher
+  hosts: rancher_server
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Delete the cluster record
+      ansible.builtin.command:
+        cmd: >-
+          kubectl delete clusters.provisioning.cattle.io {{ harvester_cluster_name }}
+          -n fleet-default --ignore-not-found --wait=false
+      environment:
+        KUBECONFIG: /etc/rancher/rke2/rke2.yaml
+        PATH: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+      changed_when: true

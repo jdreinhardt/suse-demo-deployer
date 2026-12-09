@@ -1,0 +1,12 @@
+galaxy_info:
+  author: Derek Reinhardt
+  description: Registers clients with a SUSE Multi-Linux Manager server
+  license: MIT-0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: SLES
+      versions:
+        - all
+  galaxy_tags: []
+
+dependencies: []

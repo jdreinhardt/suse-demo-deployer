@@ -1,0 +1,66 @@
+#SPDX-License-Identifier: MIT-0
+---
+# The Harvester UI extension, which is what makes Virtualization Management
+# open the real Harvester console instead of only listing the cluster. Required
+# from Rancher 2.10 onwards.
+#
+# Two steps, because they serve different purposes and either is useful alone:
+#
+#   * the ClusterRepo is the repository SUSE's own documentation has you add by
+#     hand as the fallback path, pointing at the extension's gh-pages branch.
+#     With it in place the extension is one click away under Extensions ->
+#     Available, whatever happens below.
+#   * the Helm install is the same chart installed directly, so a demo comes up
+#     without anyone clicking anything.
+#
+# The Helm step is deliberately non-fatal. SUSE documents a button, not a
+# command, so the chart's coordinates are the part of this role most likely to
+# move; the import itself does not depend on the extension, and a failure here
+# leaves the operator one click from the same result.
+- name: Add the Harvester UI extension repository to Rancher
+  ansible.builtin.command:
+    cmd: kubectl apply -f -
+    stdin: |
+      apiVersion: catalog.cattle.io/v1
+      kind: ClusterRepo
+      metadata:
+        name: harvester
+      spec:
+        gitRepo: {{ harvester_ui_extension_repo_git }}
+        gitBranch: {{ harvester_ui_extension_repo_branch }}
+  environment: &kube_env
+    KUBECONFIG: "{{ rancher_server_kubeconfig }}"
+    PATH: "{{ rancher_server_bin_path }}"
+  changed_when: true
+
+# The chart argument is the bare chart name, not repo/chart. Helm resolves
+# repo-qualified names through the local repository list; with --repo it
+# fetches the index directly and looks for a chart of exactly that name, so
+# "harvester-ui-extension/harvester" is not found even though the repository is
+# right. The chart in that index is called "harvester".
+- name: Install the extension chart
+  ansible.builtin.command:
+    cmd: >-
+      helm upgrade --install harvester harvester
+      --repo {{ harvester_ui_extension_repo_helm }}
+      --namespace {{ harvester_ui_extension_namespace }} --create-namespace
+      {{ '--version ' ~ harvester_ui_extension_version if harvester_ui_extension_version | length > 0 else '' }}
+      --wait --timeout 300s
+  environment: *kube_env
+  register: harvester_extension_install
+  changed_when: harvester_extension_install.rc == 0
+  failed_when: false
+
+- name: Report the extension install
+  ansible.builtin.debug:
+    msg: >-
+      {{
+        "Harvester UI extension installed."
+        if harvester_extension_install.rc == 0
+        else [
+          "Could not install the Harvester UI extension from the command line; the import is unaffected.",
+          "Install it in the UI instead: Virtualization Management -> Harvester Clusters -> Install,",
+          "or Extensions -> Available -> Harvester, using the 'harvester' repository this role added.",
+          "helm said: " ~ (harvester_extension_install.stderr | default('') | trim)
+        ] | join(' ')
+      }}

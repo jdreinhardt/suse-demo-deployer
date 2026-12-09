@@ -1,0 +1,106 @@
+#SPDX-License-Identifier: MIT-0
+---
+# tasks file for mlm-clients
+#
+# Registers clients by pushing from the MLM server: system.bootstrapWithPrivateSshKey
+# SSHes to each client, installs the Salt bundle from the bootstrap repository,
+# and registers it against the base channel its activation key carries. Nothing
+# runs on the clients themselves, so this can be run whenever the server is
+# ready rather than at instance-creation time.
+#
+# Runs on the MLM host, like the mlm-server role, so the API is reachable over
+# the FQDN in the server certificate.
+
+- name: Validate required variables
+  ansible.builtin.assert:
+    that:
+      - mlm_clients is defined
+      - mlm_clients | length > 0
+    fail_msg: >
+      This role expects mlm_clients - from the clients stage's inventory_yaml
+      output, which the register stage passes as a second inventory. Each entry
+      needs fqdn, ssh_user, activation_key and base_channel.
+    quiet: true
+
+- name: Capture host details
+  ansible.builtin.set_fact:
+    host_fqdn: "{{ ansible_facts['fqdn'] }}"
+    mlm_api_url: "https://{{ ansible_facts['fqdn'] }}/rhn/manager/api"
+
+- name: Read the MLM admin password
+  ansible.builtin.set_fact:
+    admin_password: "{{ lookup('file', mlm_credentials_file) | regex_search('Admin Password: (.+)', '\\1') | first }}"
+  no_log: true
+  when: admin_password is not defined
+
+- name: Check that the bootstrap key is present
+  ansible.builtin.stat:
+    path: "{{ mlm_bootstrap_key_path }}"
+  register: mlm_key_file
+  delegate_to: localhost
+  become: false
+
+- name: Fail when the bootstrap key is missing
+  ansible.builtin.assert:
+    that:
+      - mlm_key_file.stat.exists
+    fail_msg: >
+      No bootstrap key at {{ mlm_bootstrap_key_path }}. The register stage writes
+      it from the server stage's registration_private_key output; run
+      'suse-demo up -e <env> mlm' rather than the playbook directly.
+    quiet: true
+
+# The API answers HTTP 200 even for failures, putting the outcome in the body as
+# {"success": false, "message": "..."}, so every call below checks the payload.
+- name: Log in to the MLM API
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/auth/login"
+    method: POST
+    body_format: json
+    body:
+      login: "{{ mlm_admin_login }}"
+      password: "{{ admin_password }}"
+    status_code: 200
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  register: mlm_session
+  until: mlm_session is succeeded and (mlm_session.json.success | default(false))
+  retries: 30
+  delay: 10
+  no_log: true
+
+- name: Build the API session header
+  ansible.builtin.set_fact:
+    mlm_api_headers:
+      Cookie: "{{ mlm_session.cookies_string }}"
+  no_log: true
+
+- ansible.builtin.import_tasks: activation_keys.yml
+- ansible.builtin.import_tasks: bootstrap.yml
+
+- name: Log out of the MLM API
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/auth/logout"
+    method: POST
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+
+- name: Results
+  ansible.builtin.debug:
+    msg: >-
+      {{ ["Client registration complete.",
+          "",
+          "Newly bootstrapped (" ~ (mlm_to_register | length) ~ "):"]
+         + (mlm_to_register | map('regex_replace', '^', '  ') | list
+            if mlm_to_register | length > 0 else ["  none"])
+         + ["",
+            "Already registered (" ~ (mlm_already_registered | length) ~ "):"]
+         + (mlm_already_registered | map('regex_replace', '^', '  ') | list
+            if mlm_already_registered | length > 0 else ["  none"])
+         + (["",
+             "Rebooted to activate the Salt bundle (transactional):"]
+            + (mlm_transactional_pending | map('regex_replace', '^', '  ') | list)
+            if mlm_transactional_pending | default([]) | length > 0 else [])
+         + ["",
+            "These have checked in and are visible under Systems > Overview."
+            if mlm_wait_for_checkin | bool
+            else "Onboarding continues in the background; watch Systems > Overview."] }}

@@ -1,0 +1,5 @@
+#SPDX-License-Identifier: MIT-0
+---
+# vars file for mlm-server
+data_disk_mounted: False
+db_disk_mounted: False

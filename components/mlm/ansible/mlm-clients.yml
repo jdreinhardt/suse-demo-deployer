@@ -1,0 +1,29 @@
+---
+# Registers the Terraform-provisioned clients with the MLM server.
+#
+# Targets the MLM *server*, not the clients - registration is pushed from the
+# server over SSH, so nothing runs on the clients themselves. That is what lets
+# this be a separate step, run once the channel sync has finished, rather than
+# something wired into client creation.
+#
+# Run by the register stage (component.yaml), which passes two inventories -
+# the server's, and the clients' carrying mlm_clients - and writes the
+# bootstrap key.
+- name: Register MLM clients
+  hosts: mlm_server
+  become: true
+  gather_facts: false
+
+  pre_tasks:
+    - name: Wait for host to become available
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+        delay: 10
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+  roles:
+    # Base channels are not configured here - each client carries its own in the
+    # Terraform output, from mlm_base_channel in catalog/images.tfvars.json.
+    - role: mlm-clients

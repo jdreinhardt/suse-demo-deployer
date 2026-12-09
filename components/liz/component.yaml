@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=../../docs/component.schema.json
+name: liz
+version: 1.0.0
+requires_tool: ">=0.1"
+description: Liz, the SUSE AI Assistant in Rancher Prime, answering through Amazon Bedrock
+providers: [aws]
+
+# Installed on the Rancher server's own cluster.
+depends_on: [rancher]
+
+inputs:
+  model:
+    type: string
+    default: us.amazon.nova-pro-v1:0
+    description: >-
+      Bedrock model or inference profile ID. Agent 1.1.1 cannot hold a
+      conversation with the Claude 5-5 models (thinking-block signature
+      errors from the second turn); Nova Pro works.
+  bedrock_region:
+    type: string
+    optional: true
+    description: Region Bedrock is called in. Default the environment's region.
+  agent_version:
+    type: string
+    default: 110.0.1+up1.1.1
+    description: rancher-ai-agent chart version (registry.suse.com/rancher/charts)
+  ui_version:
+    type: string
+    default: 1.1.1
+    description: rancher-ai-ui extension version; keep it on the agent's app version
+
+secrets:
+  bedrock_token:
+    description: Amazon Bedrock API key (the bearer token Liz authenticates with)
+
+stages:
+  install:
+    description: Install the AI agent and its UI extension, configured for Bedrock
+    action:
+      ansible:
+        playbook: ansible/liz.yml
+        inventory: ${{ components.rancher.outputs.inventory_yaml }}
+        extra_vars:
+          liz_model: ${{ inputs.model }}
+          liz_bedrock_region: ${{ inputs.bedrock_region }}
+          liz_default_region: ${{ env.aws.region }}
+          liz_agent_version: ${{ inputs.agent_version }}
+          liz_ui_version: ${{ inputs.ui_version }}
+          liz_bedrock_token: ${{ secrets.bedrock_token }}
+
+destroy:
+  # Only matters for 'suse-demo down <env> liz': with Rancher going too, there is
+  # nothing to remove.
+  uninstall:
+    best_effort: true
+    action:
+      ansible:
+        playbook: ansible/liz-uninstall.yml
+        inventory: ${{ components.rancher.outputs.inventory_yaml }}
+
+show:
+  Liz model: ${{ inputs.model }}

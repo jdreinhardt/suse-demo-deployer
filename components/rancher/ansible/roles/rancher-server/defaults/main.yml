@@ -1,0 +1,143 @@
+#SPDX-License-Identifier: MIT-0
+---
+# defaults file for rancher-server
+
+# Versions.
+#
+# Rancher only provisions downstream Kubernetes versions its own KDM release
+# knows about, so these have to stay a compatible set. Checked against KDM
+# release-v2.15, the channel the whole 2.15.x line reads: v1.36.6+rke2r1 and
+# v1.36.6+k3s1 are both present there and both carry
+# minChannelServerVersion v2.15.0-alpha1 / maxChannelServerVersion v2.15.99,
+# so they are valid for any 2.15.x including the 2.15.4 pinned here. v1.36.6
+# also satisfies the chart's own kubeVersion constraint (< 1.37.0-0).
+#
+# rke2r1, not rke2r2: the RPM repo carries rke2-server 1.36.6~rke2r2 as well,
+# but KDM only lists v1.36.6+rke2r1, so Rancher would refuse r2 for a
+# downstream cluster. Keeping the server on r1 too means one version across
+# the whole demo.
+#
+# Bump the Kubernetes pins together, not one distro at a time, and check KDM
+# first - the newest upstream release is often not yet in the channel.
+rancher_version: "2.15.4"
+rke2_version: "v1.36.6+rke2r1"
+cert_manager_version: "v1.21.2"
+
+# Rancher's local cluster runs RKE2, not K3s.
+#
+# RKE2's installer has a real RPM install method (INSTALL_RKE2_METHOD=rpm):
+# it builds a zypper repo and, on a transactional host, wraps zypper in
+# `transactional-update --no-selfupdate -d run`. It is already the default on
+# SLES 16 server and has to be asked for explicitly on SLE Micro. K3s's
+# installer has no equivalent - it only ever drops a binary in /usr/local/bin
+# and RPM-installs the SELinux policy - so an RPM-based install on either
+# SUSE platform means RKE2.
+#
+# RKE2 is also the topology SUSE recommends for a Rancher server, and it
+# ships its own nginx ingress, which the Let's Encrypt path needs.
+rke2_install_method: rpm
+
+# Where RKE2 puts things. Named here so the tasks and the downstream role
+# agree, rather than repeating the paths.
+# Extra RKE2 server settings, merged over the role's own config.yaml (which
+# sets write-kubeconfig-mode, node-name and the tls-san list). Anything
+# rke2-server accepts in /etc/rancher/rke2/config.yaml goes here, and a key
+# given here wins over the role's default for that key. For example:
+#
+#   rke2_extra_config:
+#     cni: cilium
+#     etcd-snapshot-schedule-cron: "0 */6 * * *"
+#     tls-san:            # replaces the role's list, so repeat what you need
+#       - rancher.demo.example.com
+#       - rancher.203-0-113-5.sslip.io
+#
+# This is the Rancher server's *own* cluster. The downstream clusters are
+# configured through Rancher instead - their node config comes from the
+# provisioning Cluster record, not from here.
+rke2_extra_config: {}
+
+# The daemonset for RKE2's bundled ingress controller, which Rancher's UI is
+# served through whatever the TLS source is.
+#
+# RKE2 1.36 ships Traefik (daemonset rke2-traefik in kube-system, registered
+# as the default IngressClass "traefik"); older releases shipped ingress-nginx
+# as rke2-ingress-nginx-controller. Check with
+# `kubectl -n kube-system get ds` if a version bump makes this wait time out.
+rke2_ingress_daemonset: rke2-traefik
+
+rancher_kubeconfig: /etc/rancher/rke2/rke2.yaml
+rancher_bin_path: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+
+# Rancher Prime, not community Rancher: the prime chart repository, whose
+# chart defaults to the Prime registry (registry.rancher.com) for its images.
+# See docs/decisions/0003-rancher-prime-chart-and-registry.md.
+rancher_repo_name: rancher-prime
+rancher_repo_url: https://charts.rancher.com/server-charts/prime
+
+# Optional: register the Prime install with the SUSE Customer Center.
+#
+# The chart's registration.enabled defaults to false, so without this the
+# deployment is entitled Prime bits running *unregistered* - which works and
+# is usually fine for a demo. Supplying a code turns on the chart's
+# registration flow (it creates the cattle-scc-system namespace and the
+# scc-registration secret), which is what makes the install show as a
+# registered, supported Prime instance.
+#
+# Keep the code out of this file and out of git, the same way mlm-server
+# takes its scc_registration_code: pass it at run time, e.g.
+#   ansible-playbook ... -e rancher_scc_reg_code="$RANCHER_SCC_REG_CODE"
+rancher_scc_reg_code: ""
+
+# Where Rancher's certificate comes from.
+#
+#   letsEncrypt - a real, browser-trusted certificate for rancher_hostname,
+#     issued over the ACME HTTP-01 challenge through RKE2's nginx ingress.
+#     Needs port 80 reachable from the internet (the Rancher security group
+#     opens it) and rancher_hostname to resolve to this host, which the
+#     sslip.io name derived from the Elastic IP does for free. Worth it for a
+#     customer-facing demo: no certificate warning on the URL you present, and
+#     downstream agents verify the chain normally.
+#
+#   rancher - Rancher's own self-signed certificate. No external dependency,
+#     so it always comes up, but the browser warns and downstream nodes must
+#     register with the insecure node command.
+rancher_tls_source: letsEncrypt
+
+# ACME registration address. Let's Encrypt sends expiry notices here; it is
+# not used for anything else and never has to receive mail for the issue to
+# succeed. Override per deployment.
+rancher_letsencrypt_email: "demo@example.com"
+
+# Admin password for the dashboard. Left empty, install.yml generates one and
+# writes it to rancher_credentials_file on the Ansible controller. It is used
+# as the Helm bootstrapPassword and is the password you log in with - there is
+# no separate bootstrap step to complete.
+rancher_admin_password: ""
+rancher_admin_user: admin
+
+# Written on the controller in the environment's working directory
+# (demo_work_dir), like mlm-credentials.txt; next to the playbook without it.
+rancher_credentials_file: "{{ demo_work_dir | default(playbook_dir) }}/rancher-credentials.txt"
+
+# Seconds to wait for the Rancher deployment to roll out. A first install on
+# a t3.large pulls the images and settles the CRDs; 15 minutes is the chart's
+# own --wait budget plus margin.
+rancher_rollout_timeout: 900
+
+# Rancher's first-login wizard and telemetry prompt get in the way of a demo
+# that is meant to open straight onto Cluster Management. Both are settings,
+# so they are switched off through the API after install.
+rancher_skip_first_login: true
+
+# Reboot when something staged an update that only a reboot activates. On a
+# transactional image every RPM install lands in a new snapshot, so this is
+# how the RKE2 packages actually become the running system; /run/reboot-needed
+# is the same signal the mlm-server role watches.
+rancher_reboot_if_needed: true
+
+# firewalld ships enabled on SLES 16. RKE2 needs a wide spread of ports
+# between nodes and to its own pods, and on a single-purpose cloud instance
+# the security group is already the boundary - running both means maintaining
+# the same rules twice. Set false to leave firewalld alone and open the ports
+# yourself.
+rancher_disable_firewalld: true

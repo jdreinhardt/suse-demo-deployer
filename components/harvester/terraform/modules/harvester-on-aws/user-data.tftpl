@@ -1,0 +1,45 @@
+aws:
+  data_disk_size: "max"
+%{ if length(tls_sans) > 0 ~}
+  tls_sans:
+%{ for san in tls_sans ~}
+    - ${san}
+%{ endfor ~}
+%{ endif ~}
+%{ if etcd_expose_metrics ~}
+  etcd_expose_metrics: true
+%{ endif ~}
+%{ if vip_controller ~}
+  vip_controller: true
+%{ endif ~}
+scheme_version: 1
+token: "${cluster_token}"
+%{ if server_url != "" ~}
+server_url: "${server_url}"
+%{ endif ~}
+install:
+  automatic: true
+  mode: ${mode}
+%{ if role != "" ~}
+  role: ${role}
+%{ endif ~}
+  management_interface:
+    interfaces:
+      - name: eth0
+    method: dhcp
+    bond_options:
+      mode: "active-backup"
+      miimon: "100"
+      fail_over_mac: "active"
+    mtu: ${mtu}
+%{ if mode == "create" ~}
+  vip: "${vip}"
+  vip_mode: static
+  harvester:
+    storage_class:
+      replica_count: ${replica_count}
+%{ endif ~}
+%{ if password_hash != "" ~}
+os:
+  password: "${password_hash}"
+%{ endif ~}

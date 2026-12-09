@@ -1,0 +1,10 @@
+---
+- name: Write the message
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write it
+      ansible.builtin.copy:
+        dest: "{{ demo_work_dir }}/message.txt"
+        content: "{{ toy_message }}\n"
+        mode: "0600"

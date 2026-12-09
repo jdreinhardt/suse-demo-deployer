@@ -1,0 +1,103 @@
+# yaml-language-server: $schema=../../docs/component.schema.json
+name: rancher
+version: 1.0.0
+requires_tool: ">=0.1"
+description: Rancher Prime server, plus K3s and RKE2 clusters it provisions
+providers: [aws]
+
+depends_on: [networking]
+
+quotas:
+  eips: 1     # the Rancher server's stable address
+
+# AWS actions OpenTofu needs to create, refresh and destroy this component's
+# resources; validate and up check them (see README, "AWS permissions").
+# Collected from CloudTrail for a test deploy, plus what CloudTrail does not
+# log: iam:PassRole and tag-on-create (ec2:CreateTags and the like).
+permissions:
+  ec2: [RunInstances, TerminateInstances, StopInstances, StartInstances,
+    DescribeInstances, DescribeInstanceAttribute, ModifyInstanceAttribute,
+    DescribeInstanceCreditSpecifications, DescribeInstanceTypes, DescribeImages,
+    GetInstanceUefiData, DescribeVolumes, DescribeNetworkInterfaces, DescribeTags,
+    CreateTags, DeleteTags, AllocateAddress, AssociateAddress, DisassociateAddress,
+    ReleaseAddress, DescribeAddresses, DescribeAddressesAttribute]
+  route53: [ChangeResourceRecordSets, GetChange, GetHostedZone, ListResourceRecordSets]
+  ssm: [GetParametersByPath]
+
+inputs:
+  server.instance_type:
+    type: string
+    optional: true
+    description: Rancher server instance type. 4 vCPU / 16 GiB is Rancher's own floor.
+  server.image:
+    type: image
+    optional: true
+    images: [sles-16.0, sl-micro-6.1]
+    description: The Rancher server's OS. Default sles-16.0.
+  node_instance_type:
+    type: string
+    optional: true
+    description: Default instance type for downstream cluster nodes
+  public_hostname:
+    type: bool
+    optional: true
+    description: >-
+      Serve Rancher at a public sslip.io name with a Let's Encrypt certificate,
+      for registering clusters from outside the VPC. Default is the private name.
+  longhorn_version:
+    type: string
+    optional: true
+    description: >-
+      Longhorn chart version for clusters whose storage is longhorn, as
+      Rancher's catalog lists it (110.1.1+up1.12.2). Default the newest stable.
+  clusters:
+    type: map
+    default:
+      k3s-demo: { distro: k3s }
+      rke2-demo: { distro: rke2 }
+    description: >-
+      Downstream clusters keyed by name. Every node is etcd, control plane and
+      worker, so node_count must be odd (default 3).
+    values:
+      type: object
+      properties:
+        distro: { type: enum, values: [k3s, rke2] }
+        node_count: { type: int, optional: true, min: 1 }
+        image: { type: image, optional: true, images: [sles-16.0, sl-micro-6.1] }
+        instance_type: { type: string, optional: true }
+        kubernetes_version: { type: string, optional: true }
+        storage: { type: enum, values: [longhorn, none], optional: true }
+
+stages:
+  provision:
+    description: Rancher server and cluster node instances
+    action:
+      terraform:
+        module: terraform
+        vars:
+          networking: ${{ components.networking.outputs }}
+          keypair_name: ${{ env.aws.keypair }}
+          image_catalog: ${{ catalog.images }}
+          clusters: ${{ inputs.clusters }}
+          rancher_instance_type: ${{ inputs.server.instance_type }}
+          rancher_image: ${{ inputs.server.image }}
+          node_instance_type: ${{ inputs.node_instance_type }}
+          rancher_public_hostname: ${{ inputs.public_hostname }}
+
+  configure:
+    description: Install RKE2 and Rancher Prime, then create and join the clusters
+    after: [provision]
+    action:
+      ansible:
+        playbook: ansible/rancher.yml
+        inventory: ${{ stages.provision.outputs.inventory_yaml }}
+        extra_vars:
+          downstream_longhorn_version: ${{ inputs.longhorn_version }}
+
+hosts:
+  nodes: ${{ stages.provision.outputs.inventory_yaml }}
+
+show:
+  Rancher URL: ${{ stages.provision.outputs.rancher_url }}
+  Browser access: ${{ stages.provision.outputs.rancher_browser_access }}
+  Admin credentials: { file: rancher-credentials.txt }

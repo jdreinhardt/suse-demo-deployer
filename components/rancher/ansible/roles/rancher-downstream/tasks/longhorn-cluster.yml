@@ -1,0 +1,153 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Longhorn on one cluster, through Rancher's API. Included by longhorn.yml with
+# longhorn_cluster (an entry of rancher_downstream_clusters) and
+# rancher_api_token.
+
+- name: Find {{ longhorn_cluster.name }}'s cluster ID
+  ansible.builtin.command:
+    cmd: >-
+      kubectl get clusters.provisioning.cattle.io {{ longhorn_cluster.name }}
+      -n fleet-default -o jsonpath={.status.clusterName}
+  environment:
+    KUBECONFIG: "{{ rancher_server_kubeconfig }}"
+    PATH: "{{ rancher_server_bin_path }}"
+  register: longhorn_cluster_id
+  changed_when: false
+
+- name: Note the cluster's API path and replica count
+  ansible.builtin.set_fact:
+    longhorn_api: "{{ rancher_server_url }}/k8s/clusters/{{ longhorn_cluster_id.stdout | trim }}"
+    longhorn_auth: { Authorization: "Bearer {{ rancher_api_token }}" }
+    # One replica per node up to Longhorn's usual three: more replicas than
+    # nodes leaves every volume permanently degraded.
+    longhorn_replicas: "{{ [longhorn_cluster.nodes | length, 3] | min }}"
+  no_log: true
+
+- name: Check whether Longhorn is already installed on {{ longhorn_cluster.name }}
+  ansible.builtin.uri:
+    url: "{{ longhorn_api }}/v1/catalog.cattle.io.apps/longhorn-system/longhorn"
+    headers: "{{ longhorn_auth }}"
+    validate_certs: false
+    status_code: [200, 404]
+  register: longhorn_existing
+  no_log: true
+
+- name: Install Longhorn on {{ longhorn_cluster.name }}
+  when: >-
+    longhorn_existing.status != 200
+    or (longhorn_existing.json.spec.info.status | default('')) != 'deployed'
+  block:
+    # The downstream cluster's own copy of rancher-charts, which Rancher
+    # syncs once the cluster is up; it can take a minute after Ready.
+    - name: Read the chart index
+      ansible.builtin.uri:
+        url: "{{ longhorn_api }}/v1/catalog.cattle.io.clusterrepos/rancher-charts?link=index"
+        headers: "{{ longhorn_auth }}"
+        validate_certs: false
+        return_content: true
+      register: longhorn_index
+      until: >-
+        longhorn_index.status == 200
+        and 'longhorn' in (longhorn_index.json.entries | default({}))
+      retries: 30
+      delay: 10
+      no_log: true
+
+    # Newest stable release in this Rancher's branch of the catalog, which
+    # only lists versions this Rancher supports; longhorn-crd is published
+    # at the same version.
+    - name: Pick the Longhorn version
+      ansible.builtin.set_fact:
+        longhorn_version: >-
+          {{ downstream_longhorn_version
+             if downstream_longhorn_version | default('') | length > 0
+             else longhorn_index.json.entries.longhorn | map(attribute='version')
+                  | reject('search', '-(rc|alpha|beta|dev)') | first }}
+
+    # K3s ships local-path as its default class; two defaults make every
+    # claim without a class ambiguous. Longhorn becomes the default instead.
+    - name: Stop local-path being the default class
+      ansible.builtin.uri:
+        url: "{{ longhorn_api }}/apis/storage.k8s.io/v1/storageclasses/local-path"
+        method: PATCH
+        headers: "{{ longhorn_auth | combine({'Content-Type': 'application/merge-patch+json'}) }}"
+        body: '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+        validate_certs: false
+        status_code: [200, 404]
+      when: longhorn_cluster.distro == 'k3s'
+      no_log: true
+
+    # The same request Apps -> Charts -> Longhorn -> Install sends: the CRD
+    # chart and the chart itself in one operation, with the global.cattle
+    # values the UI fills in.
+    - name: Install Longhorn {{ longhorn_version }} on {{ longhorn_cluster.name }}
+      ansible.builtin.uri:
+        url: "{{ longhorn_api }}/v1/catalog.cattle.io.clusterrepos/rancher-charts?action=install"
+        method: POST
+        headers: "{{ longhorn_auth }}"
+        body_format: json
+        body:
+          namespace: longhorn-system
+          wait: true
+          timeout: 600s
+          noHooks: false
+          skipCRDs: false
+          disableOpenAPIValidation: false
+          charts:
+            - chartName: longhorn-crd
+              version: "{{ longhorn_version }}"
+              releaseName: longhorn-crd
+              annotations: "{{ longhorn_annotations }}"
+              values:
+                global: "{{ longhorn_global }}"
+            - chartName: longhorn
+              version: "{{ longhorn_version }}"
+              releaseName: longhorn
+              annotations: "{{ longhorn_annotations }}"
+              values:
+                global: "{{ longhorn_global }}"
+                persistence:
+                  defaultClass: true
+                  defaultClassReplicaCount: "{{ longhorn_replicas | int }}"
+        validate_certs: false
+        status_code: [200, 201]
+      vars:
+        longhorn_annotations:
+          catalog.cattle.io/ui-source-repo-type: cluster
+          catalog.cattle.io/ui-source-repo: rancher-charts
+        longhorn_global:
+          cattle:
+            systemDefaultRegistry: "{{ downstream_default_registry.stdout | trim }}"
+            clusterId: "{{ longhorn_cluster_id.stdout | trim }}"
+            clusterName: "{{ longhorn_cluster.name }}"
+      changed_when: true
+
+    - name: Wait for Longhorn on {{ longhorn_cluster.name }}
+      ansible.builtin.uri:
+        url: "{{ longhorn_api }}/v1/catalog.cattle.io.apps/longhorn-system/longhorn"
+        headers: "{{ longhorn_auth }}"
+        validate_certs: false
+        status_code: [200, 404]
+      register: longhorn_app
+      until: >-
+        longhorn_app.status == 200
+        and (longhorn_app.json.spec.info.status | default('')) in ['deployed', 'failed']
+      retries: "{{ (downstream_longhorn_timeout | int / 15) | int }}"
+      delay: 15
+      no_log: true
+
+    - name: Fail if Longhorn did not deploy
+      ansible.builtin.fail:
+        msg: >-
+          Longhorn on {{ longhorn_cluster.name }} is
+          {{ longhorn_app.json.spec.info.status | default('not installed') }}:
+          {{ longhorn_app.json.spec.info.description | default('') }}.
+          See Apps -> Installed Apps on that cluster in Rancher.
+      when: (longhorn_app.json.spec.info.status | default('')) != 'deployed'
+
+- name: Report Longhorn on {{ longhorn_cluster.name }}
+  ansible.builtin.debug:
+    msg: >-
+      {{ longhorn_cluster.name }}: Longhorn is the default storage class,
+      {{ longhorn_replicas }} replica(s) per volume.

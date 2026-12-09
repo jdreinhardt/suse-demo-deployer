@@ -1,0 +1,60 @@
+# SUSE Virtualization (Harvester) on EC2, imported into Rancher Prime.
+#
+# Deployment-wide values - keypair_name, ssh_allowed_ips, private_domain_name -
+# are NOT set here: the demo tool passes them from the env file. Other
+# variables go under terraform_vars for this component in envs/<name>.yaml;
+# this file is only read when running tofu by hand.
+#
+# PREREQUISITES, both out of band:
+#   1. A Harvester AMI built in AWS_REGION by the upstream project
+#      (jdreinhardt/harvester-on-aws, `make ami`), published to the SSM
+#      parameter that harvester_image names in catalog/images.tfvars.json.
+#      SSM parameters and AMIs are per-region, so an image built elsewhere is
+#      not visible here.
+#   2. The rancher component, because this one imports into that server
+#      (depends_on in component.yaml).
+
+# Which catalog image to install. suse-virtualization reads
+# /suse/ami/<arch>/latest; harvester (an upstream Harvester build) reads
+# /harvester/ami/<arch>/latest. Check which one your build actually wrote. The
+# architecture follows harvester_instance_type.
+# harvester_image = "suse-virtualization"
+
+# Or pin a specific AMI in this region, skipping the SSM parameter. The plan
+# still checks its architecture and that it boots UEFI.
+# harvester_image = "suse-virtualization@ami-0123456789abcdef0"
+
+# The cheap single-node option. replica_count must come down with the node
+# count: it is fixed at bootstrap and cannot be changed afterwards.
+# harvester_node_count    = 1
+# harvester_replica_count = 1
+
+# Must support nested virtualization (or be a Graviton *.metal type) and clear
+# Harvester's 32 GiB floor. Check the chosen availability zone offers it.
+# harvester_instance_type = "m8i.4xlarge"
+
+# Each node's root volume holds the OS, etcd and every Longhorn replica - so
+# every guest VM disk. 250 GiB is the installer's floor. Do not run
+# write-active VMs at gp3's 3,000 IOPS baseline.
+# harvester_volume_size       = 250
+# harvester_volume_iops       = 6000
+# harvester_volume_throughput = 500
+
+# Make guest VM addresses reachable from the rest of the VPC. Adds a VPC route
+# for the overlay at a node, disables the nodes' source/destination check, and
+# opens the nodes to the whole VPC on all protocols - read the comment in
+# variables.tf before turning it on.
+# harvester_vm_overlay_enabled = true
+# harvester_vm_overlay_cidr    = "10.60.0.0/24"
+
+# Who may open the Harvester UI on 443, through the load balancer. The default
+# is the whole internet, which is what this repo already does for the MLM and
+# Rancher dashboards, and it is only that one port on that one endpoint - SSH
+# and 6443 stay on SSH_ALLOWED_IPS. Set [] to keep the UI restricted too.
+# harvester_ui_allowed_cidrs = ["0.0.0.0/0"]
+
+# Name the cluster takes in Rancher, under Virtualization Management. It becomes
+# a Kubernetes object name, so it must be a DNS label; the description is free
+# text and is what Rancher shows beside it.
+# harvester_cluster_name        = "harvester"
+# harvester_cluster_description = "re:Invent demo - SUSE Virtualization"

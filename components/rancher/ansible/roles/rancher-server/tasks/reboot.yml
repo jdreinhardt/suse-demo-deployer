@@ -1,0 +1,37 @@
+#SPDX-License-Identifier: MIT-0
+---
+# Reboot when an install staged changes that only a reboot activates. Same
+# signal and shape as the mlm-server role's prerequisites.
+#
+# This is what an RPM install on a transactional image needs: the packages go
+# into a new snapshot, and until the host boots into it the files are neither
+# globally readable nor persistent. On a non-transactional SLES 16 host
+# /run/reboot-needed is normally absent and this is a no-op.
+
+- name: Check if reboot required
+  ansible.builtin.stat:
+    path: /run/reboot-needed
+  register: need_os_reboot
+
+- name: Reboot to activate the staged install
+  when:
+    - need_os_reboot.stat.exists
+    - rancher_reboot_if_needed | default(true) | bool
+  block:
+    - name: Reboot
+      ansible.builtin.reboot:
+
+    - name: Wait for system to come back online after reboot
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+        delay: 15
+
+- name: Warn that a reboot is pending but was not taken
+  ansible.builtin.debug:
+    msg: >-
+      /run/reboot-needed is present but rancher_reboot_if_needed is false.
+      On a transactional image the staged packages are not active yet, so
+      the install that follows will probably fail.
+  when:
+    - need_os_reboot.stat.exists
+    - not (rancher_reboot_if_needed | default(true) | bool)

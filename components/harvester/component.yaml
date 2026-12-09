@@ -1,0 +1,122 @@
+# yaml-language-server: $schema=../../docs/component.schema.json
+name: harvester
+version: 1.0.0
+requires_tool: ">=0.1"
+description: SUSE Virtualization (Harvester) on EC2, imported into Rancher Prime
+providers: [aws]
+
+# Rancher, because the import registers this cluster with it.
+depends_on: [networking, rancher]
+
+quotas:
+  eips: 1     # the management load balancer
+
+# AWS actions OpenTofu needs to create, refresh and destroy this component's
+# resources; validate and up check them (see README, "AWS permissions").
+# Collected from CloudTrail for a test deploy, plus what CloudTrail does not
+# log: iam:PassRole and tag-on-create (ec2:CreateTags and the like).
+permissions:
+  ec2: [RunInstances, TerminateInstances, StopInstances, StartInstances,
+    DescribeInstances, DescribeInstanceAttribute, ModifyInstanceAttribute,
+    DescribeInstanceCreditSpecifications, DescribeInstanceTypes, DescribeImages,
+    GetInstanceUefiData, DescribeVolumes, DescribeNetworkInterfaces, DescribeTags,
+    CreateTags, DeleteTags, AllocateAddress, AssociateAddress, DisassociateAddress,
+    ReleaseAddress, DescribeAddresses, DescribeAddressesAttribute, CreateSecurityGroup,
+    DeleteSecurityGroup, DescribeSecurityGroups, DescribeSecurityGroupRules,
+    AuthorizeSecurityGroupIngress, AuthorizeSecurityGroupEgress,
+    RevokeSecurityGroupIngress, RevokeSecurityGroupEgress, CreateManagedPrefixList,
+    DeleteManagedPrefixList, DescribeManagedPrefixLists, GetManagedPrefixListEntries,
+    ModifyManagedPrefixList, DescribeRouteTables, CreateRoute, ReplaceRoute,
+    DeleteRoute]
+  elasticloadbalancing: [CreateLoadBalancer, DeleteLoadBalancer, DescribeLoadBalancers,
+    DescribeLoadBalancerAttributes, ModifyLoadBalancerAttributes,
+    DescribeCapacityReservation, CreateTargetGroup, DeleteTargetGroup,
+    DescribeTargetGroups, DescribeTargetGroupAttributes, ModifyTargetGroupAttributes,
+    RegisterTargets, DeregisterTargets, DescribeTargetHealth, CreateListener,
+    DeleteListener, DescribeListeners, ModifyListener, DescribeListenerAttributes,
+    AddTags, RemoveTags, DescribeTags]
+  iam: [CreateRole, DeleteRole, GetRole, TagRole, ListAttachedRolePolicies,
+    ListRolePolicies, ListInstanceProfilesForRole, PassRole, PutRolePolicy,
+    GetRolePolicy, DeleteRolePolicy, CreateInstanceProfile, DeleteInstanceProfile,
+    GetInstanceProfile, TagInstanceProfile, AddRoleToInstanceProfile,
+    RemoveRoleFromInstanceProfile, CreateServiceLinkedRole]
+  route53: [ChangeResourceRecordSets, GetChange, GetHostedZone, ListResourceRecordSets]
+  ssm: [GetParameter, GetParametersByPath]
+
+inputs:
+  image:
+    type: image
+    default: suse-virtualization
+    images: [suse-virtualization, harvester]
+    description: >-
+      A private image built per region by
+      harvester-on-aws `make ami`; pin one with @ami-....
+  instance_type:
+    type: string
+    optional: true
+    description: >-
+      An x86 type with nested virtualization, or a Graviton .metal type.
+      Decides the image architecture.
+  node_count:
+    type: enum
+    values: [1, 3, 5]
+    default: 3
+    description: >-
+      Cluster nodes. 3 gives a real etcd quorum; 1 is the cheap option. Two
+      or four are not useful: Harvester promotes no second node below three.
+  replica_count:
+    type: enum
+    values: [1, 3]
+    optional: true
+    description: >-
+      Storage replicas, fixed at bootstrap and immutable after. Unset: 1 on a
+      single node, otherwise 3.
+
+stages:
+  cluster:
+    description: Harvester nodes, load balancer and IAM role
+    action:
+      terraform:
+        module: terraform
+        vars:
+          networking: ${{ components.networking.outputs }}
+          keypair_name: ${{ env.aws.keypair }}
+          ssh_allowed_ips: ${{ env.network.admin_cidrs }}
+          image_catalog: ${{ catalog.images }}
+          harvester_image: ${{ inputs.image }}
+          harvester_instance_type: ${{ inputs.instance_type }}
+          harvester_node_count: ${{ inputs.node_count }}
+          harvester_replica_count: ${{ inputs.replica_count }}
+
+  # Waits for Harvester to finish installing itself, then imports it. The
+  # Rancher inventory supplies a host on the Rancher side of the import.
+  import:
+    description: Wait for the cluster, then import it into Rancher
+    after: [cluster]
+    action:
+      ansible:
+        playbook: ansible/harvester.yml
+        inventory:
+          - ${{ components.rancher.outputs.inventory_yaml }}
+          - ${{ stages.cluster.outputs.inventory_yaml }}
+
+destroy:
+  # Drop Rancher's record of the cluster before the cluster goes, so Rancher
+  # is not left showing one it cannot reach.
+  unimport:
+    before: [cluster]
+    best_effort: true
+    action:
+      ansible:
+        playbook: ansible/harvester-unimport.yml
+        inventory: ${{ components.rancher.outputs.inventory_yaml }}
+        extra_vars:
+          harvester_cluster_name: ${{ stages.cluster.outputs.harvester_cluster_name }}
+
+hosts:
+  nodes: ${{ stages.cluster.outputs.inventory_yaml }}
+
+show:
+  Management URL: ${{ stages.cluster.outputs.harvester_management_url }}
+  Browser access: ${{ stages.cluster.outputs.harvester_browser_access }}
+  Watch bootstrap: ${{ stages.cluster.outputs.harvester_watch_bootstrap }}

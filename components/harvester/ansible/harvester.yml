@@ -1,0 +1,68 @@
+---
+# Imports the Terraform-provisioned Harvester cluster into Rancher Prime, so
+# SUSE Virtualization is managed from the same pane as the K3s and RKE2
+# clusters.
+#
+# Run by the import stage (component.yaml) with BOTH generated
+# inventories - the rancher module's and the virtualization module's. The
+# import needs a host in each cluster, and this way neither Terraform module
+# has to read the other's state: Rancher's hostname and TLS source arrive as
+# inventory variables from the module that owns them.
+#
+# Nothing is nested, as elsewhere in this repo. Harvester runs on its own EC2
+# instances with nested virtualization enabled, and its guest VMs are the only
+# virtual machines involved.
+#
+# Registration is pulled by Harvester, not pushed: Rancher publishes a
+# registration manifest URL, Harvester's cluster-registration-url setting is
+# pointed at it, and Harvester's own controller fetches it and brings up the
+# agent. So Rancher needs no inbound path to Harvester - only Harvester needs
+# to reach Rancher, which the networking module's rancher_https_vpc rule
+# already allows from anywhere in the VPC.
+- name: Prepare the Rancher side of the Harvester import
+  hosts: rancher_server
+  become: true
+  gather_facts: false
+
+  vars:
+    # Same derivation as the rancher component's rancher.yml, and for the same reason: it
+    # decides whether Harvester has to be given Rancher's CA before it can
+    # fetch the registration manifest over HTTPS.
+    rancher_tls_source: "{{ demo_rancher_tls_source | default(rancher_tls_source_default | default('rancher'), true) }}"
+
+  pre_tasks:
+    - name: Wait for host to become available
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+        delay: 10
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+  roles:
+    - role: harvester-import
+
+- name: Register Harvester with Rancher
+  hosts: harvester_nodes
+  become: true
+  # Both deliberate: Harvester's node OS carries no python interpreter, so
+  # there is nothing for fact gathering to run and every task in the role is a
+  # raw command. The role waits for SSH itself for the same reason -
+  # wait_for_connection would need an interpreter too.
+  gather_facts: false
+
+  roles:
+    - role: harvester-import
+
+  post_tasks:
+    - name: Results
+      run_once: true
+      ansible.builtin.debug:
+        msg:
+          - "Harvester is imported into Rancher as '{{ harvester_cluster_name }}'."
+          - "Rancher:    {{ rancher_server_url }} - under Virtualization Management"
+          - "Harvester:  {{ harvester_management_url }} (also {{ harvester_fqdn }} inside the VPC)"
+          - "Management VIP: {{ harvester_vip }}"
+          - >-
+            Both certificates are signed by their own CA, so a browser warns on
+            either address.

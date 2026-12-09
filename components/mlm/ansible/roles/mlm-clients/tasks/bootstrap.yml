@@ -1,0 +1,278 @@
+---
+
+- name: Look for products ready for a bootstrap repository
+  ansible.builtin.command:
+    cmd: mgrctl exec -- mgr-create-bootstrap-repo -l
+  register: mlm_bootstrap_dists
+  changed_when: false
+  failed_when: false
+  until: mlm_bootstrap_dists.rc == 0 and (mlm_bootstrap_dists.stdout_lines | select('match', '^\s*\d+\.\s') | list | length > 0)
+  retries: "{{ mlm_bootstrap_repo_retries }}"
+  delay: "{{ mlm_bootstrap_repo_delay }}"
+  become: true
+  when: mlm_wait_for_bootstrap_repo | bool
+
+- name: Collect the ready distributions
+  ansible.builtin.set_fact:
+    mlm_ready_dists: "{{ mlm_bootstrap_dists.stdout_lines | select('match', '^\\s*\\d+\\.\\s') | list }}"
+  when: mlm_wait_for_bootstrap_repo | bool
+
+# A distribution is only listed when *every* product it needs is present.
+# --force relaxes that to "any of them", so anything appearing
+# only here has its base product synced and is missing the subchannel. That
+# distinction is the difference between "wait for the sync" and "add another
+# product", so make it before failing.
+- name: Re-check with --force to spot partially present distributions
+  ansible.builtin.command:
+    cmd: mgrctl exec -- mgr-create-bootstrap-repo -l --force
+  register: mlm_bootstrap_forced
+  changed_when: false
+  failed_when: false
+  become: true
+  when:
+    - mlm_wait_for_bootstrap_repo | bool
+    - mlm_ready_dists | length == 0
+
+- name: Fail when no distribution is ready
+  ansible.builtin.assert:
+    that:
+      - mlm_bootstrap_dists.rc == 0
+      - mlm_ready_dists | length > 0
+    fail_msg: >-
+      No distribution is ready for a bootstrap repository.
+      {% if partial | length > 0 %}
+      These are only available with --force, meaning their base product is
+      synced but a required companion product is not - usually the client
+      tools, which is where venv-salt-minion comes from: {{ partial | join(', ') }}.
+      Add the missing product to mlm_products in the mlm-server role and sync it;
+      forcing past this would build a bootstrap repository without the packages
+      clients need to register. To see which product is missing, run the query in
+      the mlm-clients role README.
+      {% else %}
+      Nothing is available even with --force, so no product has finished
+      mirroring yet. Check Admin > Setup Wizard > Products, or
+      'mgrctl exec -- tail -f /var/log/rhn/reposync/*.log'.
+      {% endif %}
+      (mgr-create-bootstrap-repo -l exited {{ mlm_bootstrap_dists.rc }}
+      with: {{ (mlm_bootstrap_dists.stdout_lines + mlm_bootstrap_dists.stderr_lines) | join(' | ') | default('no output', true) }})
+    quiet: true
+  vars:
+    partial: "{{ mlm_bootstrap_forced.stdout_lines | default([]) | select('match', '^\\s*\\d+\\.\\s') | list }}"
+  when: mlm_wait_for_bootstrap_repo | bool
+
+- name: Generate the bootstrap repositories
+  ansible.builtin.command:
+    cmd: mgrctl exec -- mgr-create-bootstrap-repo --auto
+  become: true
+  when: mlm_create_bootstrap_repos | bool
+
+- name: Report the bootstrap repository state
+  ansible.builtin.debug:
+    msg:
+      - "Distributions ready: {{ mlm_ready_dists | join(', ') }}"
+      - "This covers distributions whose products are all present, not"
+      - "necessarily every image in use - a client whose product is still"
+      - "mirroring will fail at the bootstrap step below."
+  when: mlm_wait_for_bootstrap_repo | bool
+
+# system.getId returns an empty list for an unknown name, so this doubles as the
+# "already registered?" test and makes the whole role safe to re-run.
+- name: Look up existing registrations
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/system/getId?name={{ item.value.fqdn | urlencode }}"
+    method: GET
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  loop: "{{ mlm_clients | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: mlm_lookup
+  failed_when: not (mlm_lookup.json.success | default(false))
+
+- name: Split the clients into registered and pending
+  ansible.builtin.set_fact:
+    mlm_already_registered: "{{ mlm_lookup.results | selectattr('json.result') | map(attribute='item.key') | list }}"
+    mlm_to_register: "{{ mlm_lookup.results | rejectattr('json.result') | map(attribute='item.key') | list }}"
+
+- name: Bootstrap the pending clients
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/system/bootstrapWithPrivateSshKey"
+    method: POST
+    body_format: json
+    body:
+      host: "{{ mlm_clients[item].fqdn }}"
+      sshPort: "{{ mlm_client_ssh_port }}"
+      sshUser: "{{ mlm_clients[item].ssh_user }}"
+      sshPrivKey: "{{ lookup('file', mlm_bootstrap_key_path) }}"
+      sshPrivKeyPass: "{{ mlm_bootstrap_key_passphrase }}"
+      activationKey: "{{ mlm_activation_keys[mlm_clients[item].activation_key] }}"
+      saltSSH: "{{ mlm_client_salt_ssh }}"
+    headers: "{{ mlm_api_headers }}"
+    timeout: "{{ mlm_bootstrap_timeout }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  loop: "{{ mlm_to_register }}"
+  register: mlm_bootstrapped
+  # Deliberately does not fail here. The request body carries the private key,
+  # so this task must stay no_log - which would censor the failure along with
+  # it. Report the response separately, then fail, so the reason is visible
+  # without ever printing the request.
+  failed_when: false
+  no_log: true
+
+# Safe to show: the API response only. The request - and the key in it - lives
+# in results[].invocation, which is never referenced here.
+- name: Report the bootstrap results
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.item }}:
+      {{ 'accepted' if (item.json.success | default(false))
+         else (item.json.message | default('no message; HTTP ' ~ (item.status | default('?')))) }}
+  loop: "{{ mlm_bootstrapped.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# A transactional client registered on an earlier run may never have been
+# rebooted (that run stopped, or its reboot failed): bootstrap installed
+# venv-salt-minion into a snapshot that is not active yet, so the client is
+# registered and silent. Without this check a re-run skips it as registered.
+- name: Check that registered transactional clients answer Salt
+  ansible.builtin.command:
+    cmd: mgrctl exec -- salt -t 10 {{ mlm_clients[item].fqdn }} test.ping
+  register: mlm_registered_ping
+  changed_when: false
+  failed_when: false
+  become: true
+  loop: >-
+    {{ mlm_clients | dict2items
+       | selectattr('key', 'in', mlm_already_registered)
+       | selectattr('value.transactional', 'defined')
+       | selectattr('value.transactional')
+       | map(attribute='key') | list }}
+
+- name: Collect the clients to restart
+  ansible.builtin.set_fact:
+    mlm_restart_pending: >-
+      {{ (mlm_to_register
+          + (mlm_registered_ping.results | default([])
+             | rejectattr('stdout', 'search', 'True')
+             | map(attribute='item') | list)) | unique }}
+
+- name: Identify the transactional clients to reboot
+  ansible.builtin.set_fact:
+    mlm_transactional_pending: >-
+      {{ mlm_clients | dict2items
+         | selectattr('key', 'in', mlm_restart_pending)
+         | selectattr('value.transactional', 'defined')
+         | selectattr('value.transactional')
+         | map(attribute='key') | list }}
+
+# Runs on the controller, so the jump host is the server's address
+# (ansible_host), not its inventory name, which only Ansible knows. The reboot
+# is scheduled a few seconds out so ssh exits cleanly, and any ssh failure is a
+# real one: the client is then left without a running minion.
+- name: Reboot the transactional clients
+  ansible.builtin.command:
+    cmd: >-
+      ssh -o BatchMode=yes -o ConnectTimeout=30 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+      -o ProxyCommand="ssh -W %h:%p -q -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i {{ mlm_jump_key }} {{ mlm_jump_user }}@{{ ansible_host | default(inventory_hostname) }}"
+      -i {{ mlm_bootstrap_key_path }}
+      {{ mlm_clients[item].ssh_user }}@{{ mlm_clients[item].fqdn }}
+      sudo systemd-run --on-active=5 /usr/bin/systemctl reboot
+  delegate_to: localhost
+  become: false
+  loop: "{{ mlm_transactional_pending if mlm_reboot_transactional | bool else [] }}"
+  changed_when: true
+
+- name: Determine which clients need the instance id grain
+  ansible.builtin.set_fact:
+    mlm_grain_pending: >-
+      {{ mlm_clients | dict2items
+         | selectattr('key', 'in', mlm_restart_pending)
+         | selectattr('value.instance_id', 'defined')
+         | selectattr('value.instance_id')
+         | map(attribute='key') | list }}
+  when: mlm_set_instance_id_grain | bool
+
+- name: Wait for the bootstrapped clients to answer Salt
+  ansible.builtin.command:
+    cmd: mgrctl exec -- salt -t 10 {{ mlm_clients[item].fqdn }} test.ping
+  register: mlm_minion_ping
+  changed_when: false
+  failed_when: false
+  until: "'True' in mlm_minion_ping.stdout"
+  retries: "{{ mlm_checkin_retries }}"
+  delay: "{{ mlm_checkin_delay }}"
+  become: true
+  loop: "{{ mlm_grain_pending | default([]) }}"
+
+- name: Publish the instance id as a Salt grain
+  ansible.builtin.command:
+    cmd: mgrctl exec -- salt {{ mlm_clients[item].fqdn }} grains.setval instance_id {{ mlm_clients[item].instance_id }}
+  changed_when: true
+  become: true
+  loop: "{{ mlm_grain_pending | default([]) }}"
+
+- name: Restart the minion so registration re-fires with the grain present
+  ansible.builtin.command:
+    cmd: mgrctl exec -- salt {{ mlm_clients[item].fqdn }} service.restart venv-salt-minion
+  changed_when: true
+  failed_when: false
+  become: true
+  loop: "{{ mlm_grain_pending | default([]) }}"
+
+- name: Wait for the bootstrapped clients to check in
+  ansible.builtin.uri:
+    url: "{{ mlm_api_url }}/system/getId?name={{ mlm_clients[item].fqdn | urlencode }}"
+    method: GET
+    headers: "{{ mlm_api_headers }}"
+    validate_certs: "{{ mlm_api_validate_certs }}"
+  loop: "{{ mlm_to_register if mlm_wait_for_checkin | bool else [] }}"
+  register: mlm_checkin
+  until: mlm_checkin.json.result | default([]) | length > 0
+  retries: "{{ mlm_checkin_retries }}"
+  delay: "{{ mlm_checkin_delay }}"
+  failed_when: false
+
+- name: Note which clients have not checked in
+  ansible.builtin.set_fact:
+    mlm_not_checked_in: >-
+      {{ mlm_checkin.results | default([])
+         | rejectattr('json.result', 'defined') | map(attribute='item') | list
+         + (mlm_checkin.results | default([])
+            | selectattr('json.result', 'defined')
+            | rejectattr('json.result') | map(attribute='item') | list) }}
+
+- name: Fail when a client did not register
+  ansible.builtin.assert:
+    that:
+      - unregistered | length == 0
+    fail_msg: >-
+      Did not register: {{ unregistered | join(', ') }}.
+      {% for name in unregistered %}{% if bootstrap_errors[name] is defined %}
+      {{ name }} - the bootstrap call said: {{ bootstrap_errors[name] }}.
+      {% endif %}{% endfor %}
+      Where the bootstrap itself succeeded, the server finished its side and the
+      client is not connecting back: check 'mgrctl exec -- salt-key -L' on the
+      server (absent means it never reached the master, unaccepted means it did),
+      'systemctl status venv-salt-minion' on the client, and
+      'mgrctl exec -- grep -i <hostname> /var/log/rhn/rhn_web_ui.log' for a
+      registration that started and was rejected. Common bootstrap failures are
+      the registration key missing from the client's authorized_keys, an ssh_user
+      without passwordless sudo, or the client's product not being fully synced.
+    quiet: true
+  vars:
+    failed_results: >-
+      {{ mlm_bootstrapped.results | default([])
+         | rejectattr('json.success', 'defined')
+         | list
+         + (mlm_bootstrapped.results | default([])
+            | selectattr('json.success', 'defined')
+            | rejectattr('json.success')
+            | list) }}
+    bootstrap_errors: >-
+      {{ dict(failed_results | map(attribute='item')
+              | zip(failed_results | map(attribute='json.message', default='no message'))) }}
+    unregistered: >-
+      {{ mlm_not_checked_in | default([])
+         if mlm_wait_for_checkin | bool
+         else (failed_results | map(attribute='item') | list) }}

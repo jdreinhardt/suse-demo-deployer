@@ -1,0 +1,76 @@
+"""Between worker threads, where runs happen, and the screen.
+
+A run calls operations.* on a worker thread with a Reporter whose console
+writes into the screen's log, and whose confirm opens a modal and waits for
+the answer. The app's own thread draws; these helpers hop onto it.
+"""
+
+from __future__ import annotations
+
+import io
+import threading
+from collections.abc import Callable
+
+from rich.console import Console
+from textual.app import App
+from textual.screen import ModalScreen
+
+from ..operations import Reporter
+from .modals import Confirm
+
+
+class LineWriter(io.TextIOBase):
+    """A file for a Rich console that hands on each finished line."""
+
+    def __init__(self, sink: Callable[[str], None]):
+        self.sink = sink
+        self.pending = ""
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, text: str) -> int:
+        self.pending += text
+        while "\n" in self.pending:
+            line, self.pending = self.pending.split("\n", 1)
+            self.sink(line)
+        return len(text)
+
+    def flush(self) -> None:
+        if self.pending:
+            self.sink(self.pending)
+            self.pending = ""
+
+
+def wait_for(app: App, screen: ModalScreen):
+    """From a worker thread: shows screen and waits for what it is dismissed with."""
+    answered = threading.Event()
+    answer: list = []
+
+    def done(value) -> None:
+        answer.append(value)
+        answered.set()
+
+    app.call_from_thread(app.push_screen, screen, done)
+    answered.wait()
+    return answer[0]
+
+
+def ask(app: App, question: str, yes: str = "Yes", danger: bool = False) -> bool:
+    """From a worker thread: asks question and waits for the answer."""
+    return bool(wait_for(app, Confirm(question, yes=yes, danger=danger)))
+
+
+def reporter(app: App, sink: Callable[[str], None], width: int = 160) -> Reporter:
+    """A Reporter for a worker thread: lines go to sink on the app's thread
+    (as ANSI text, markup rendered), questions to a modal."""
+
+    def on_line(line: str) -> None:
+        app.call_from_thread(sink, line)
+
+    console = Console(file=LineWriter(on_line), width=width, force_terminal=True, color_system="truecolor", highlight=False)
+    def confirm(question: str) -> bool:
+        verb = next((v for v in ("Destroy", "Delete") if question.startswith(v)), None)
+        return ask(app, question, yes=verb or "Yes", danger=verb is not None)
+
+    return Reporter(console, console, confirm)

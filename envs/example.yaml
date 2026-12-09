@@ -1,0 +1,79 @@
+# An environment: everything one deployment needs, in one file.
+# Copy it to envs/<name>.yaml (gitignored), fill it in, then:
+#
+#   suse-demo validate -e <name>
+#   suse-demo up -e <name>
+#
+# 'suse-demo inputs -e <name> <component>' shows a component's inputs with defaults.
+
+name: demo                # lowercase, 11 characters at most; prefixes AWS names
+
+aws:
+  region: us-east-2
+  keypair: my-key-pair                 # EC2 key pair in that region
+  private_key: ~/.ssh/my-key-pair.pem  # its private key, mode 0600
+  # profile: demos                     # AWS profile, if not the default
+
+state:
+  backend: s3                          # or local, for a quick try on one machine
+  config:
+    bucket: my-demos-tf-states         # created, versioned and private, on first up
+
+tags:                                  # added to every resource, beside demo:env and demo:component
+  Project: Demo
+  Owner: you
+
+network:
+  domain: example.demo                 # private Route53 zone
+  admin_cidrs: [203.0.113.4/32]        # who may SSH in and reach the UIs
+
+# References only, never values: env:NAME, op://vault/item/field, or file:path (mode 0600).
+secrets:
+  scc_username: env:MLM_SCC_USERNAME
+  scc_password: env:MLM_SCC_PASSWORD
+  bedrock_token: env:BEDROCK_API_KEY   # liz only
+  appco_username: env:APPCO_USERNAME   # appco only
+  appco_token: env:APPCO_TOKEN
+
+components:
+  networking: {}
+
+  mlm:
+    server:
+      instance_type: m6a.xlarge
+      data_disk_size: 500
+      db_disk_size: 50                 # a separate database volume; leave out to keep it on the data disk
+    # products:                        # default: SLES 16.0, SL Micro 6.1, Ubuntu 24.04 and AL2023
+    #   - { name: SUSE Linux Enterprise Server 16.0 x86_64, arch: x86_64 }
+    clients:                           # keyed by hostname; empty skips the wait and registration
+      sles-01: { image: sles-16.0 }
+      slem-01: { image: sl-micro-6.1 }
+      al23-arm-01: { image: "al2023:arm64" }
+
+  rancher:
+    clusters:
+      k3s-demo: { distro: k3s, node_count: 1 }
+      rke2-demo: { distro: rke2, node_count: 3, image: sl-micro-6.1 }
+
+  liz:
+    enabled: false                     # the AI assistant in Rancher; needs bedrock_token
+    # model: us.amazon.nova-pro-v1:0
+
+  appco:
+    enabled: false                     # AppCo charts on the downstream clusters, through Fleet
+    # charts:                          # default: cert-manager and postgresql
+    #   postgresql: { clusters: [k3s-demo] }
+
+  eks:
+    enabled: false                     # EKS control plane plus 2 t3.large nodes; imported into Rancher
+    # node_instance_type: t3.large
+    # node_count: 2
+    # kubernetes_version: "1.34"       # default: EKS's current default
+    # admin_principal_arns: []         # IAM users/roles given cluster admin besides the deployer
+
+  harvester:
+    enabled: false                     # the most expensive component; needs a Harvester AMI in the region
+    instance_type: m8i.4xlarge
+    node_count: 3
+    terraform_vars:                    # any Terraform variable the inputs do not cover
+      harvester_volume_iops: 16000

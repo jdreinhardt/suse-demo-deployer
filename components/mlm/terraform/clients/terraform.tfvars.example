@@ -1,0 +1,17 @@
+# --- Module-specific ---
+# Keyed by hostname. image is a name from catalog/images.tfvars.json, with an
+# optional :arch suffix (x86_64/amd64 or arm64/aarch64). Without a suffix the
+# architecture follows instance_type; with neither it is x86_64 on t3.small.
+clients = {
+  "slem-amd-01" = { image = "sl-micro-6.1" }
+  "ubnt-amd-01" = { image = "ubuntu-24.04" }
+  "al23-arm-01" = { image = "al2023:arm64" }   # t4g.small by default
+  "sles-arm-01" = {
+    image         = "sles-16.0"
+    instance_type = "m7g.large"                # arm64, from the instance type
+  }
+}
+
+# --- Deployment-wide (aws.keypair in the env file) ---
+# Only read when running tofu by hand.
+# keypair_name = "your-keypair-name"

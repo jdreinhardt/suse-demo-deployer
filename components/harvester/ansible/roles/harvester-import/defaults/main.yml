@@ -1,0 +1,68 @@
+#SPDX-License-Identifier: MIT-0
+---
+# defaults file for harvester-import
+
+# Where the Rancher server keeps its kubeconfig and binaries. The tasks that
+# create the import record run there, so they need its paths. Same values as
+# the rancher-downstream role, for the same reason.
+rancher_server_kubeconfig: /etc/rancher/rke2/rke2.yaml
+rancher_server_bin_path: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+
+# Harvester's own paths. Its node OS is an immutable image with no python
+# interpreter, so every task that touches a Harvester node is a raw command and
+# cannot rely on Ansible's `environment:` - these are interpolated into the
+# command instead.
+harvester_kubeconfig: /etc/rancher/rke2/rke2.yaml
+harvester_bin_path: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+
+# Shown beside the cluster name in Rancher. Normally set from the
+# virtualization module's inventory; this is the fallback.
+harvester_cluster_description: "re:Invent demo - SUSE Virtualization"
+
+# Seconds to wait for kube-ovn to finish deploying before creating the guest VM
+# overlay. The addon lands several minutes after the Harvester API answers.
+harvester_overlay_timeout: 900
+
+# Seconds to wait for Rancher to assign the cluster ID and publish the
+# registration manifest URL. Rancher assigns the ID first and the token's
+# manifestUrl follows, so this covers both.
+harvester_import_timeout: 600
+
+# Seconds to wait for Harvester's own API to answer on node 1. A first
+# Harvester install is slow - it partitions the root volume, brings up RKE2,
+# and settles Longhorn - and the cluster stage returns as soon as EC2
+# has the instances, long before any of that is done.
+harvester_api_timeout: 2400
+
+# Seconds to wait for the imported cluster to report Ready in Rancher. The
+# cattle-cluster-agent has to be scheduled on Harvester and pull
+# rancher/rancher-agent from docker.io, which is not in the Harvester image.
+harvester_ready_timeout: 1800
+
+# Plant Rancher's CA in Harvester's additional-ca setting before registering.
+#
+# Needed whenever Rancher serves its own generated certificate, which is the
+# default on a private Route53 hostname. Harvester v1.8 and later validate the
+# server certificate when fetching the registration manifest (the fix for
+# CVE-2025-71261), so without this the registration simply fails against a
+# self-signed Rancher. Skipped automatically when Rancher has a Let's Encrypt
+# certificate, which needs no extra trust.
+harvester_trust_rancher_ca: true
+
+# Install the Harvester UI extension on the Rancher server, so Virtualization
+# Management opens the real Harvester console rather than only listing the
+# cluster. Required from Rancher 2.10 onwards.
+#
+# SUSE documents a one-click Install button on that page and a manual
+# repository as the fallback; this role does the equivalent from the command
+# line and does not fail the run if it cannot, because the import itself does
+# not depend on it.
+harvester_install_ui_extension: true
+harvester_ui_extension_repo_git: https://github.com/harvester/harvester-ui-extension
+harvester_ui_extension_repo_branch: gh-pages
+harvester_ui_extension_repo_helm: https://harvester.github.io/harvester-ui-extension
+harvester_ui_extension_namespace: cattle-ui-plugin-system
+# Empty installs whatever the repository's index calls latest. Pin it if a
+# Rancher upgrade ever needs a specific extension line - v1.5.x supports
+# Rancher 2.11 and later.
+harvester_ui_extension_version: ""

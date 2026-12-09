@@ -1,0 +1,104 @@
+#SPDX-License-Identifier: MIT-0
+---
+# The Harvester side of guest VM reachability, only when
+# harvester_vm_overlay_enabled is set in the virtualization module.
+#
+# Terraform has already done its half: the VPC route for the overlay CIDR at a
+# node's ENI, the source/destination check disabled, and the security group
+# opened to the VPC. What is left is the overlay itself and telling
+# vip-controller about the route.
+#
+# Written from the upstream project's own examples (harvester-on-aws, the
+# overlay and vip-controller readmes), and since applied against Harvester
+# v1.9.1 on this repo's own cluster. This path is opt-in; the VIP fails over
+# without any of it.
+
+# Routes the controller may repoint. Keys are route table ids, values the CIDRs
+# in that table it owns. With this in place the VPC route for the overlay
+# follows the VIP instead of pinning guest VM reachability to node 1.
+#
+# Applied as the ConfigMap the controller reads by name. Upstream's supported
+# path is a HelmChartConfig named harvester-aws-vip-controller, which renders
+# exactly this; a ConfigMap applied directly keeps working, and needs no
+# assumption about which namespace the HelmChart object lives in.
+- name: Hand the overlay routes to vip-controller
+  vars:
+    overlay_routes: >-
+      {{ dict(harvester_overlay_route_table_ids
+              | zip([[harvester_overlay_cidr]] * (harvester_overlay_route_table_ids | length))) }}
+    overlay_routes_configmap: |
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: vip-controller-routes
+        namespace: harvester-system
+      data:
+        routes: |
+      {{ overlay_routes | to_nice_yaml(indent=2) | indent(6, first=True) }}
+  ansible.builtin.raw: >-
+    echo '{{ overlay_routes_configmap | b64encode }}' | base64 -d |
+    env KUBECONFIG={{ harvester_kubeconfig }} PATH={{ harvester_bin_path }}
+    kubectl apply -f -
+  changed_when: true
+
+# kube-ovn is a Harvester addon (kubeovn-operator, enabled by default in 1.9),
+# and it finishes deploying well after the Harvester API starts answering - the
+# CRDs land roughly four minutes later. Creating the Subnet before that gets
+# two errors at once: "no matches for kind Subnet in version kubeovn.io/v1"
+# from kubectl, and "can't create nad default/vm-overlay because kubeovn is not
+# yet enabled" from Harvester's own network webhook, which gates the
+# NetworkAttachmentDefinition on kube-ovn actually running.
+#
+# The rollout status is what makes the webhook's gate pass, not just the CRD's
+# presence.
+- name: Wait for kube-ovn to finish deploying
+  ansible.builtin.raw: >-
+    env KUBECONFIG={{ harvester_kubeconfig }} PATH={{ harvester_bin_path }}
+    kubectl get crd subnets.kubeovn.io &&
+    env KUBECONFIG={{ harvester_kubeconfig }} PATH={{ harvester_bin_path }}
+    kubectl -n kube-system rollout status deploy/kube-ovn-controller --timeout=20s
+  register: harvester_kubeovn
+  until: harvester_kubeovn.rc == 0
+  retries: "{{ (harvester_overlay_timeout | int / 15) | int }}"
+  delay: 15
+  changed_when: false
+
+# The network guest VMs attach to. natOutgoing SNATs their egress to the node's
+# own address, which is what lets a VM reach the VPC resolver and the internet;
+# inbound is what the VPC route and the disabled source/destination check are
+# for. The DHCP option hands guests the VPC resolver, so a VM can resolve the
+# private Route53 zone - rancher.<domain> and harvester.<domain> included.
+- name: Create the guest VM overlay network
+  vars:
+    overlay_manifests: |
+      apiVersion: k8s.cni.cncf.io/v1
+      kind: NetworkAttachmentDefinition
+      metadata:
+        name: vm-overlay
+        namespace: default
+      spec:
+        config: >-
+          {"cniVersion":"0.3.1","name":"vm-overlay","type":"kube-ovn",
+          "server_socket":"/run/openvswitch/kube-ovn-daemon.sock",
+          "provider":"vm-overlay.default.ovn"}
+      ---
+      apiVersion: kubeovn.io/v1
+      kind: Subnet
+      metadata:
+        name: vm-overlay
+      spec:
+        protocol: IPv4
+        cidrBlock: {{ harvester_overlay_cidr }}
+        gateway: {{ harvester_overlay_gateway }}
+        natOutgoing: true
+        provider: vm-overlay.default.ovn
+        dhcpV4Options: "dns_server={{ harvester_overlay_dns_server }}"
+  ansible.builtin.raw: >-
+    echo '{{ overlay_manifests | b64encode }}' | base64 -d |
+    env KUBECONFIG={{ harvester_kubeconfig }} PATH={{ harvester_bin_path }}
+    kubectl apply -f -
+  register: harvester_overlay_apply
+  until: harvester_overlay_apply.rc == 0
+  retries: 20
+  delay: 15
+  changed_when: true

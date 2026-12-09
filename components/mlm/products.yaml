@@ -1,0 +1,31 @@
+# Products the wizard offers for mlm's 'products' input (suggestions: in
+# component.yaml). name and arch are what goes in the environment file; name
+# must match the product's friendly_name exactly, as
+#   mgrctl exec -- mgr-sync list products
+# shows it. The rest is for the pick list only:
+#   size_gb   roughly what syncing it takes on the repository volume, from a
+#             sync on MLM 5.1 (2026-09), with channels a product shares with
+#             another counted once. Leave room for updates.
+#   note      shown beside it
+#   requires  other products here (by name) that it needs; ticked with it
+# Client tools come in as recommended extensions (mlm_include_recommended), so
+# they are not listed.
+- name: SUSE Linux Enterprise Server 16.0 x86_64
+  arch: x86_64
+  size_gb: 43
+  note: for sles-16.0 clients
+- name: SUSE Linux Micro 6.1 x86_64
+  arch: x86_64
+  size_gb: 23
+  note: for sl-micro-6.1 clients
+- name: Ubuntu 24.04
+  arch: amd64-deb
+  size_gb: 78
+  note: for ubuntu-24.04 clients
+- name: Amazon Linux 2023 x86_64
+  arch: x86_64
+  size_gb: 165
+  note: for al2023 clients
+- name: SUSE Linux Enterprise Server 15 SP7 x86_64
+  arch: x86_64
+  note: no catalog image yet; size not measured

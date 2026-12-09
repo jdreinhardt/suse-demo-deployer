@@ -1,0 +1,166 @@
+# yaml-language-server: $schema=../../docs/component.schema.json
+name: mlm
+version: 1.0.0
+requires_tool: ">=0.1"
+description: SUSE Multi-Linux Manager server, and clients registered to it
+providers: [aws]
+
+depends_on: [networking]
+
+# AWS actions OpenTofu needs to create, refresh and destroy this component's
+# resources; validate and up check them (see README, "AWS permissions").
+# Collected from CloudTrail for a test deploy, plus what CloudTrail does not
+# log: iam:PassRole and tag-on-create (ec2:CreateTags and the like).
+permissions:
+  ec2: [RunInstances, TerminateInstances, StopInstances, StartInstances,
+    DescribeInstances, DescribeInstanceAttribute, ModifyInstanceAttribute,
+    DescribeInstanceCreditSpecifications, DescribeInstanceTypes, DescribeImages,
+    GetInstanceUefiData, DescribeVolumes, DescribeNetworkInterfaces, DescribeTags,
+    CreateTags, DeleteTags]
+  iam: [CreateRole, DeleteRole, GetRole, TagRole, ListAttachedRolePolicies,
+    ListRolePolicies, ListInstanceProfilesForRole, PassRole, AttachRolePolicy,
+    DetachRolePolicy, CreateInstanceProfile, DeleteInstanceProfile, GetInstanceProfile,
+    TagInstanceProfile, AddRoleToInstanceProfile, RemoveRoleFromInstanceProfile]
+  route53: [ChangeResourceRecordSets, GetChange, GetHostedZone, ListResourceRecordSets]
+  ssm: [GetParametersByPath]
+
+inputs:
+  server.instance_type:
+    type: string
+    default: m6a.xlarge
+    description: MLM server instance type. 4 vCPU / 16 GiB is the documented minimum.
+  server.data_disk_size:
+    type: int
+    default: 150
+    description: Repository volume in GiB. Every synced product adds tens of GiB.
+  server.db_disk_size:
+    type: int
+    optional: true
+    description: >-
+      A separate database volume, in GiB (50 is plenty for a demo). Blank
+      keeps the database on the repository volume.
+  products:
+    type: list
+    suggestions: products.yaml
+    default:
+      - { name: SUSE Linux Micro 6.1 x86_64, arch: x86_64 }
+      - { name: Ubuntu 24.04, arch: amd64-deb }
+      - { name: Amazon Linux 2023 x86_64, arch: x86_64 }
+      - { name: SUSE Linux Enterprise Server 16.0 x86_64, arch: x86_64 }
+    description: >-
+      Products to enable and sync, matched by their exact friendly name. Each
+      client OS needs its product. The wizard offers the ones in products.yaml.
+    items:
+      type: object
+      properties:
+        name: { type: string }
+        arch: { type: string, optional: true }
+  clients:
+    type: map
+    default: {}
+    description: >-
+      Client instances to create and register, keyed by hostname. The
+      architecture follows instance_type unless the image names one
+      (sles-16.0:arm64).
+    values:
+      type: object
+      properties:
+        # The images MLM has base channels for (mlm_base_channels in the catalog)
+        image: { type: image, images: [sles-16.0, sl-micro-6.1, ubuntu-24.04, al2023] }
+        instance_type:
+          type: string
+          optional: true
+          description: Blank gives t3.small, or t4g.small for an arm64 image.
+        ssh_user:
+          type: string
+          optional: true
+          description: Blank uses the image's login user from the catalog (ec2-user, ubuntu, ...).
+
+secrets:
+  scc_username:
+    description: SUSE Customer Center organization (mirroring) username
+  scc_password:
+    description: SUSE Customer Center organization (mirroring) password
+
+stages:
+  server:
+    description: MLM server instance, volumes and IAM role
+    action:
+      terraform:
+        module: terraform/server
+        vars:
+          networking: ${{ components.networking.outputs }}
+          keypair_name: ${{ env.aws.keypair }}
+          mlm_instance_type: ${{ inputs.server.instance_type }}
+          data_disk_size: ${{ inputs.server.data_disk_size }}
+          db_disk_size: ${{ inputs.server.db_disk_size }}
+
+  setup:
+    description: Install MLM, add SCC credentials, enable products and start syncing
+    after: [server]
+    action:
+      ansible:
+        playbook: ansible/mlm-host.yml
+        inventory: ${{ stages.server.outputs.inventory_yaml }}
+        extra_vars:
+          mlm_scc_username: ${{ secrets.scc_username }}
+          mlm_scc_password: ${{ secrets.scc_password }}
+          mlm_products: ${{ inputs.products }}
+
+  # Runs while the server is still installing and syncing: the instances only
+  # need the server's registration key, not a working server.
+  clients:
+    description: Client instances
+    after: [server]
+    action:
+      terraform:
+        module: terraform/clients
+        vars:
+          networking: ${{ components.networking.outputs }}
+          mlm_server:
+            registration_public_key: ${{ stages.server.outputs.registration_public_key }}
+          keypair_name: ${{ env.aws.keypair }}
+          image_catalog: ${{ catalog.images }}
+          clients: ${{ inputs.clients }}
+
+  # Clients cannot be bootstrapped until the channels they register against
+  # exist, and the first sync takes hours. Re-checked every two minutes.
+  synced:
+    description: Wait for the initial repository sync
+    after: [setup]
+    when: ${{ inputs.clients }}
+    retry: { timeout: 6h, interval: 2m }
+    action:
+      ansible:
+        playbook: ansible/checks/repos-synced.yml
+        inventory: ${{ stages.server.outputs.inventory_yaml }}
+
+  register:
+    description: Create activation keys and bootstrap the clients
+    after: [synced, clients]
+    when: ${{ inputs.clients }}
+    action:
+      ansible:
+        playbook: ansible/mlm-clients.yml
+        # The server's inventory runs the play; the clients' carries
+        # mlm_clients as a variable.
+        inventory:
+          - ${{ stages.server.outputs.inventory_yaml }}
+          - ${{ stages.clients.outputs.inventory_yaml }}
+        files:
+          mlm-bootstrap-key: ${{ stages.server.outputs.registration_private_key }}
+        extra_vars:
+          mlm_jump_key: ${{ env.aws.private_key }}
+
+ready: register
+
+# What 'suse-demo outputs' lists as hosts: the server's inventory, and the clients
+# map (keyed by hostname, with fqdn and private_ip).
+hosts:
+  server: ${{ stages.server.outputs.inventory_yaml }}
+  clients: ${{ stages.clients.outputs.clients }}
+
+show:
+  MLM web UI: https://${{ stages.server.outputs.smlm_public_ip }}
+  Server FQDN: ${{ stages.server.outputs.smlm_fqdn }}
+  Admin credentials: { file: mlm-credentials.txt }

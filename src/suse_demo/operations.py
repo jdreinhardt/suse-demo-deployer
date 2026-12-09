@@ -1,0 +1,434 @@
+"""What the commands do, apart from how they are asked for.
+
+The CLI and the TUI both drive environments through these functions. Each
+takes a Reporter: the consoles it writes to and how it asks a yes/no
+question. Neither front end's way of stopping (an exit code, a closed
+screen) is decided here: functions return what happened and raise
+DemoError, ValidationError or KeyboardInterrupt.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from rich.console import Console
+from rich.markup import escape
+
+from . import aws, checks, refs, trust
+from . import hosts as hosts_mod
+from . import sweep as sweep_mod
+from .errors import DemoError, ValidationError
+from .model import Environment, load_environment, resolve_env_path
+from .runner import Down, Session, Up
+
+
+@dataclass
+class Reporter:
+    """Where a command's lines go, and how it asks before acting."""
+
+    out: Console
+    err: Console
+    confirm: Callable[[str], bool]
+
+
+def direct(fn: Callable[[], bool]) -> bool:
+    """Runs fn here: for callers already on a worker thread."""
+    return fn()
+
+
+# --- Loading and the checks before a run ---------------------------------------
+
+
+def load(r: Reporter, env_name: str, check: bool = True, shared: bool = True, **kwargs) -> Environment:
+    """Loads the environment. shared reads env.lock from the state backend first,
+    so this machine uses the code every other one does; commands that never touch
+    the backend pass False and read the copy in .build/."""
+    env = load_environment(resolve_env_path(env_name), check=check, shared=shared, **kwargs)
+    for note in env.notes:
+        r.err.print(f"[yellow]![/yellow] {escape(note)}", highlight=False)
+    return env
+
+
+def require_trust(env: Environment, env_name: str, names: set[str] | list[str] | None = None) -> None:
+    """External components run code here, so each must be approved first (suse-demo trust)."""
+    waiting = trust.untrusted(env, sorted(names) if names else None)
+    if waiting:
+        listed = "; ".join(f"{c.name} ({c.source.describe()})" for c in waiting)
+        raise DemoError(f"not trusted yet: {listed}. Review them, then run 'suse-demo trust -e {env_name}'.")
+
+
+def record_deployed(r: Reporter, env: Environment, names: set[str]) -> None:
+    """Writes what up is about to run into env.lock, so down runs the same code."""
+    lock = env.lock
+    if lock is None:
+        return
+    for name in sorted(names):
+        config = env.components[name]
+        entry = config.source.lock_entry(config.definition.version)
+        before = lock.deployed.get(name)
+        if config.source.spec.kind == "path" and before and before.get("content") not in (None, entry["content"]):
+            r.out.print(f"[dim]{name}: {config.source.spec.raw} changed since the last up; stages whose files changed run again.[/dim]")
+        lock.set_deployed(name, entry)
+    lock.save()  # also stores what the run resolved in the backend's copy
+
+
+def preflight(r: Reporter, env: Environment, secrets: set[str] | None = None, remote: bool = False, only: set[str] | None = None) -> None:
+    """The checks a command needs before it starts. With remote, also validate's
+    AWS checks (key pair, quotas, images, state bucket), so a missing AMI or a
+    full quota stops the run here rather than half an hour into it."""
+    findings = checks.local(env, secrets if secrets is not None else checks.secrets_needed(env, only))
+    errors = [f.message for f in findings if f.level == "error"]
+    if errors:
+        raise ValidationError(errors)
+    if not remote:
+        aws.identity(env)
+        return
+    findings = checks.remote(env, only)
+    for finding in findings:
+        if finding.level == "warn":
+            r.err.print(f"[yellow]![/yellow] {escape(finding.message)}", highlight=False)
+    errors = [f.message for f in findings if f.level == "error"]
+    if errors:
+        # The credentials check comes first and nothing else runs without it;
+        # skipping the checks would not get past it either.
+        signed_in = any(f.level == "ok" for f in findings)
+        raise ValidationError(errors, hint="Fix these, or start anyway with --skip-checks." if signed_in else None)
+    r.out.print(f"[dim]AWS checks passed: {len([f for f in findings if f.level == 'ok'])} ok.[/dim]")
+
+
+def secrets_used_by_terraform(env: Environment, teardown: bool = False) -> set[str]:
+    """Secrets that plan, or with teardown down, can need: those in terraform
+    stages (their vars are passed to plan and again to destroy), plus destroy
+    stages for down. Other stages do not run in either, so neither waits on
+    credentials that only setup uses."""
+    used: set[str] = set()
+    for config in env.components.values():
+        definition = config.definition
+        stages = [s for s in definition.stages.values() if s.kind == "terraform"]
+        if teardown:
+            stages += list(definition.teardown.values())
+        for stage in stages:
+            for expr in list(refs.find(stage.spec)) + list(refs.find(stage.when or "")):
+                parts = expr.split(".")
+                if parts[0] == "secrets" and len(parts) > 1:
+                    used.add(parts[1])
+    return used
+
+
+# --- Commands ---------------------------------------------------------------------
+
+
+ICONS = {"ok": "[green]✔[/green]", "warn": "[yellow]![/yellow]", "error": "[red]✖[/red]"}
+
+
+def validate(r: Reporter, env_name: str, offline: bool = False, principal: str | None = None) -> bool:
+    """Checks the file, references, graph, local setup and (unless offline) AWS. True when nothing is an error."""
+    if offline and principal:
+        raise DemoError("--principal needs AWS; leave out --offline")
+    env = load(r, env_name, shared=not offline)
+    enabled = list(env.enabled())
+    r.out.print(f"[green]✔[/green] {env.file}: schema, references and stage graph ({', '.join(enabled)})")
+    findings = checks.sources(env, env_name) + checks.local(env) + ([] if offline else checks.remote(env, principal=principal))
+    for finding in findings:
+        r.out.print(f"{ICONS[finding.level]} {escape(finding.message)}", highlight=False)
+    return not any(f.level == "error" for f in findings)
+
+
+StatusHook = Callable[[str, dict | None], None]
+
+
+def up(
+    r: Reporter,
+    env_name: str,
+    components: list[str] | None = None,
+    until: str | None = None,
+    parallel: int = 4,
+    verbose: bool = False,
+    skip_checks: bool = False,
+    on_status: StatusHook | None = None,
+) -> tuple[bool, Environment]:
+    """Brings the environment (or components and what they need) up, resuming
+    where it stopped. Returns (every stage done, the environment);
+    KeyboardInterrupt passes through once the lock is released."""
+    env = load(r, env_name)
+    session = Session(env, r.out, verbose=verbose, on_status=on_status)
+    runner = Up(session, list(components or []), until, parallel)
+    running = {sid.split(".")[0] for sid in runner.graph.nodes}
+    require_trust(env, env_name, running)
+    preflight(r, env, remote=not skip_checks, only=running)
+    if note := session.backend.prepare():
+        r.out.print(f"[dim]{note}[/dim]")
+    session.store.acquire("up")
+    try:
+        record_deployed(r, env, running)
+        session.load_status()
+        return runner.run(), env
+    finally:
+        session.store.release()
+        session.close()
+
+
+def down(
+    r: Reporter,
+    env_name: str,
+    components: list[str] | None = None,
+    cascade: bool = False,
+    yes: bool = False,
+    verbose: bool = False,
+    run: Callable[[Callable[[], bool]], bool] = direct,
+    on_status: StatusHook | None = None,
+) -> tuple[bool, list[str], Environment] | None:
+    """Destroys the environment, or components, in reverse dependency order.
+    Returns (ok, the components taken down, the environment), or None when the
+    confirmation was declined. run is how the teardown is run (the CLI's keeps
+    Ctrl-C clean)."""
+    env = load(r, env_name, sources_mode="teardown")
+    preflight(r, env, secrets_used_by_terraform(env, teardown=True))
+    session = Session(env, r.out, verbose=verbose, on_status=on_status)
+    session.load_status()
+    runner = Down(session, list(components or []), cascade)
+    require_trust(env, env_name, runner.names)
+    names = sorted(runner.names)
+    if not yes and not r.confirm(f"Destroy {', '.join(names)} in {env.name} ({env.region})?"):
+        session.close()
+        return None
+    session.store.acquire("down")
+    try:
+        return run(runner.run), names, env
+    finally:
+        session.store.release()
+        session.close()
+
+
+def unlock(r: Reporter, env_name: str) -> bool:
+    """Releases a lock left by a run that died. True when there was one."""
+    env = load(r, env_name, check=False, shared=False)
+    session = Session(env, r.out)
+    try:
+        return session.store.force_release()
+    finally:
+        session.close()
+
+
+def sweep(r: Reporter, env_name: str, delete: bool = False, yes: bool = False, hint: str | None = None) -> str:
+    """Lists AWS resources still tagged demo:env=<name>; with delete, deletes
+    the kinds it can, after asking. Returns what came of it: "clean" (nothing
+    tagged), "listed", "declined", "none deletable", "deleted", or "partly"
+    (some could not be deleted, or are kinds sweep leaves). hint is said after
+    a listing without delete."""
+    env = load(r, env_name, check=False)
+    arns = aws.tagged_resources(env)
+    if not arns:
+        r.out.print(f"[green]Nothing tagged demo:env={env.name} in {env.region}.[/green]")
+        return "clean"
+    resources = [sweep_mod.parse(a) for a in arns]
+    kinds = Counter(x.kind or "?" for x in resources)
+    r.out.print(f"{len(arns)} resources still tagged demo:env={env.name} in {env.region} ({', '.join(f'{n} {k}' for k, n in kinds.most_common())}):")
+    for arn in sorted(arns):
+        r.out.print(f"  {arn}", highlight=False, markup=False)
+    if not delete:
+        if hint:
+            r.out.print(f"[dim]{escape(hint)}[/dim]")
+        return "listed"
+
+    targets = [x for x in resources if sweep_mod.supported(x)]
+    unsupported = [x for x in resources if not sweep_mod.supported(x)]
+    if unsupported:
+        r.out.print(f"[yellow]Not deleted by sweep (remove by hand): {', '.join(sorted({x.service + '/' + x.kind for x in unsupported}))}[/yellow]")
+    if not targets:
+        return "none deletable"
+    session = Session(env, r.out)
+    session.load_status()
+    deployed = session.deployed_components()
+    if deployed:
+        r.out.print(
+            f"[yellow]Status still lists {', '.join(sorted(deployed))} as deployed. 'suse-demo down -e {env_name}' is the clean way: "
+            "deleting here leaves OpenTofu state that still lists these resources.[/yellow]"
+        )
+    account = aws.identity(env)["Account"]
+    if not yes and not r.confirm(f"Delete these {len(targets)} resources from account {account} ({env.region})? This cannot be undone."):
+        session.close()
+        return "declined"
+    session.store.acquire("sweep --delete")
+    sweeper = sweep_mod.Sweeper(aws.session(env), lambda line: r.out.print(line, highlight=False))
+    try:
+        sweeper.run(targets)
+    finally:
+        session.store.release()
+        session.close()
+    r.out.print(f"Deleted {len(sweeper.deleted)} of {len(targets)}.", highlight=False)
+    if sweeper.failed:
+        r.out.print(f"[red]{len(sweeper.failed)} could not be deleted:[/red]")
+        for resource, message in sweeper.failed:
+            r.out.print(f"  {escape(resource.label)}: {escape(message)}", highlight=False)
+    if sweeper.failed or unsupported:
+        return "partly"
+    r.out.print(f"[dim]The tagging API can go on listing deleted resources for up to an hour; 'suse-demo sweep -e {escape(env_name)}' filters out the EC2 ones it can confirm are gone.[/dim]")
+    return "deleted"
+
+
+# --- What there is to show ----------------------------------------------------------
+
+
+STATE_STYLES = {"done": "green", "running": "cyan", "failed": "red", "interrupted": "yellow", "skipped": "dim", "pending": "dim"}
+
+
+@dataclass
+class StageRow:
+    stage: str
+    state: str
+    finished: str
+    took: str
+    note: str
+    after: str = ""  # the stages it waits for
+
+
+def stage_rows(env: Environment, status: dict) -> list[StageRow]:
+    """suse-demo status's rows: every stage in run order, with its progress in
+    status (a session's, or the cached copy)."""
+    from . import graph
+
+    stages = status.get("stages", {})
+    rows = []
+    for stage_id, waits_for in graph.waits(graph.build(env, graph.with_dependencies(env, list(env.components)))):
+        component = stage_id.split(".")[0]
+        entry = stages.get(stage_id, {})
+        state = entry.get("state", "pending")
+        if not env.components[component].enabled and state == "pending":
+            state = "disabled"
+        took = entry.get("duration")
+        rows.append(
+            StageRow(
+                stage_id,
+                state,
+                (entry.get("finished") or "")[:19].replace("T", " "),
+                f"{took // 60}m{took % 60:02d}s" if isinstance(took, int) else "",
+                (entry.get("error") or "")[:80],
+                ", ".join(waits_for),
+            )
+        )
+    return rows
+
+
+def cached_status(env: Environment) -> dict | None:
+    """The copy of the stage progress this machine last saw (.build/<env>/status.json),
+    for when the state backend cannot be reached."""
+    try:
+        return json.loads(env.paths.status.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def component_outputs(session: Session, name: str, show_all: bool) -> dict:
+    """What `suse-demo outputs` knows about one component: show entries, hosts, and (with all) every stage output."""
+    env = session.env
+    config = env.components[name]
+    definition = config.definition
+    result: dict = {"show": {}, "hosts": [], "outputs": {}}
+    for label, entry in definition.show.items():
+        if isinstance(entry, dict) and "file" in entry:
+            path = env.paths.component(name) / entry["file"]
+            value = path.read_text().rstrip() if path.is_file() else None
+        else:
+            try:
+                value = session.resolve(config, entry)
+            except refs.Unavailable:
+                value = None
+        if value not in (None, ""):
+            result["show"][label] = str(value)
+    seen: set[str] = set()
+    for label, entry in definition.hosts.items():
+        try:
+            value = session.resolve(config, entry)
+        except refs.Unavailable:
+            continue
+        for row in hosts_mod.collect(value, label):
+            if row["host"] not in seen:
+                seen.add(row["host"])
+                result["hosts"].append(row)
+    if show_all:
+        for stage in definition.stages.values():
+            if stage.kind not in ("terraform", "script"):
+                continue
+            try:
+                values = session.public_outputs(name, stage.name)
+            except refs.Unavailable:
+                continue
+            values = {k: v for k, v in values.items() if k != "inventory_yaml"}
+            if values:
+                result["outputs"][stage.name] = values
+    return result
+
+
+@dataclass
+class EnvRow:
+    name: str
+    file: Path
+    region: str = ""
+    components: str = ""
+    progress: str = ""
+    updated: str = ""
+    error: str | None = None  # the file does not load
+    status_error: str | None = None  # it loads, but its progress cannot be read
+    stages: list[StageRow] = field(default_factory=list)  # the switched-on components' stages, with their progress
+    cached: bool = False  # the progress is this machine's last copy
+
+    @property
+    def status(self) -> str:
+        """One word or so for the whole environment, from its stages."""
+        return overall([s.state for s in self.stages]) if self.stages else ""
+
+
+def overall(states: list[str]) -> str:
+    """up, partly up, failed, stopped, running or not deployed, from stage states."""
+    for state, word in (("running", "running"), ("failed", "failed"), ("interrupted", "stopped")):
+        if state in states:
+            return word
+    finished = sum(s in ("done", "skipped") for s in states)
+    if finished and finished == len(states):
+        return "up"
+    return f"partly up ({finished} of {len(states)} stages)" if finished else "not deployed"
+
+
+STATUS_STYLES = {"up": "green", "running": "cyan", "failed": "red", "stopped": "yellow", "not deployed": "dim"}
+
+
+def env_rows(folder: Path, console: Console) -> list[EnvRow]:
+    """suse-demo list's rows: each environment file in folder with its progress."""
+    rows = []
+    for file in sorted(folder.glob("*.yaml")):
+        try:
+            env = load_environment(file, check=False)
+        except DemoError as exc:
+            rows.append(EnvRow("?", file, error=str(exc).splitlines()[0][:60]))
+            continue
+        row = EnvRow(env.name, file, env.region, ", ".join(env.enabled()))
+        try:
+            session = Session(env, console)
+            session.load_status()
+            stages = session.status.get("stages", {})
+            session.close()
+            states = Counter(s.get("state") for s in stages.values())
+            row.progress = ", ".join(f"{n} {k}" for k, n in states.items()) or "not deployed"
+            row.updated = (session.status.get("updated") or "")[:16].replace("T", " ")
+            status: dict | None = session.status
+        except Exception as exc:  # noqa: BLE001 - one unreadable status should not hide the others
+            status = cached_status(env)
+            if status and status.get("stages"):
+                states = Counter(s.get("state") for s in status["stages"].values())
+                row.progress = ", ".join(f"{n} {k}" for k, n in states.items()) + " (cached)"
+                row.updated = (status.get("updated") or "")[:16].replace("T", " ")
+                row.cached = True
+            else:
+                row.status_error = f"status unavailable: {type(exc).__name__}"
+        if status is not None:
+            try:
+                row.stages = [s for s in stage_rows(env, status) if s.state != "disabled"]
+            except Exception:  # noqa: BLE001 - a stage graph that does not build: the row keeps its counts
+                pass
+        rows.append(row)
+    return rows

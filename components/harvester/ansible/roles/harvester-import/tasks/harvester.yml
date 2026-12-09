@@ -1,0 +1,90 @@
+#SPDX-License-Identifier: MIT-0
+---
+# The Harvester side of the import, run once against node 1.
+#
+# Every task here is a raw command. Harvester's node OS is an immutable,
+# stripped-down image with no python interpreter, so Ansible's ordinary modules
+# cannot run on it - and raw does not apply `environment:` either, which is why
+# KUBECONFIG and PATH are interpolated into each command.
+#
+# Patch payloads are passed base64-encoded and decoded on the node. The CA
+# bundle is a multi-line PEM, and a JSON patch carrying it has no safe
+# quoting through a shell command line otherwise.
+
+- name: Register this cluster with Rancher
+  run_once: true
+  block:
+    # ignore_unreachable is what makes the retry loop work at all, and this is
+    # the task that needs it most. 'until' only re-runs a task that FAILED; a
+    # host Ansible cannot reach is dropped from the play immediately and the
+    # loop never gets a second attempt. That is exactly the state a Harvester
+    # node is in for the first several minutes: sshd answers almost at once,
+    # but /oem/aws/configure.sh has not yet added the EC2 key pair's public key
+    # to the rancher user, so the connection is refused with "Permission denied
+    # (publickey)" - which arrives as unreachable, not as a task failure.
+    #
+    # With ignore_unreachable the result is recorded instead, 'until' sees it,
+    # and the node gets the fifteen minutes it actually needs.
+    - name: Wait for the Harvester node to accept SSH
+      ansible.builtin.raw: /bin/true
+      register: harvester_ssh
+      until: harvester_ssh is not unreachable
+      retries: 60
+      delay: 15
+      changed_when: false
+      ignore_unreachable: true
+
+    # Without this the host stays in the play after the loop gives up, and
+    # every later task fails unreachable in turn - which buries the one fact
+    # worth reporting.
+    - name: Fail if the node never accepted SSH
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} ({{ ansible_host }}) did not accept SSH as
+          {{ ansible_user }} within 15 minutes. Check that port 22 is open to
+          this machine in ssh_allowed_ips, and that the EC2 key pair matches
+          aws.private_key in the env file.
+      when: harvester_ssh is unreachable
+
+    # The cluster stage returns as soon as EC2 has the instances, long
+    # before Harvester has installed itself, partitioned the root volume,
+    # brought up RKE2 and settled Longhorn. This is the task that waits that
+    # out, so the import stage can run straight after the cluster stage.
+    - name: Wait for the Harvester API to answer
+      ansible.builtin.raw: >-
+        env KUBECONFIG={{ harvester_kubeconfig }} PATH={{ harvester_bin_path }}
+        kubectl get settings.harvesterhci.io cluster-registration-url -o name
+      register: harvester_api
+      until: harvester_api.rc == 0
+      retries: "{{ (harvester_api_timeout | int / 15) | int }}"
+      delay: 15
+      changed_when: false
+
+    # Changing additional-ca restarts Harvester's own ingress, which can make a
+    # SINGLE-NODE cluster briefly unreachable. Harmless on three nodes.
+    - name: Trust Rancher's CA
+      ansible.builtin.raw: >-
+        env KUBECONFIG={{ harvester_kubeconfig }} PATH={{ harvester_bin_path }}
+        kubectl patch settings.harvesterhci.io additional-ca --type merge
+        -p "$(echo '{{ {"value": hostvars[groups["rancher_server"][0]].harvester_rancher_ca} | to_json | b64encode }}' | base64 -d)"
+      when: hostvars[groups['rancher_server'][0]].harvester_rancher_ca | length > 0
+      changed_when: true
+
+    # The setting that does it. Harvester's own controller sees the URL, fetches
+    # the manifest and brings up the cattle-cluster-agent, which pulls
+    # rancher/rancher-agent from docker.io - not in the Harvester image, which
+    # is why these nodes need internet egress.
+    - name: Point Harvester at the Rancher registration URL
+      ansible.builtin.raw: >-
+        env KUBECONFIG={{ harvester_kubeconfig }} PATH={{ harvester_bin_path }}
+        kubectl patch settings.harvesterhci.io cluster-registration-url --type merge
+        -p "$(echo '{{ {"value": hostvars[groups["rancher_server"][0]].harvester_registration_url} | to_json | b64encode }}' | base64 -d)"
+      changed_when: true
+      no_log: true
+
+    - name: Configure the guest VM overlay
+      ansible.builtin.include_tasks: overlay.yml
+      when: harvester_overlay_enabled | bool
+
+    - name: Wait for the cluster to appear in Rancher
+      ansible.builtin.include_tasks: wait.yml

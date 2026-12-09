@@ -1,0 +1,54 @@
+- name: Get block device info
+  ansible.builtin.command:
+    cmd: lsblk -J -o NAME,SIZE,TYPE,MOUNTPOINT
+  register: lsblk_output
+  become: true
+
+- name: Find unmounted disks
+  ansible.builtin.set_fact:
+    unmounted_devices: >-
+      {{ (lsblk_output.stdout | from_json)['blockdevices']
+         | selectattr('type', 'equalto', 'disk')
+         | selectattr('mountpoint', 'equalto', None)
+         | list }}
+
+- name: Cast db_disk_enabled to boolean
+  ansible.builtin.set_fact:
+    use_db_disk: "{{ db_disk_enabled | bool }}"
+
+- name: Find matching data disk
+  ansible.builtin.set_fact:
+    data_disk_matches: "{{ unmounted_devices | selectattr('size', 'equalto', data_disk_size) | list }}"
+
+- name: Set data disk facts
+  ansible.builtin.set_fact:
+    data_disk_mounted: "{{ data_disk_matches | length == 0 }}"
+    data_disk: "{{ '/dev/' + data_disk_matches[0].name if data_disk_matches | length > 0 else '' }}"
+
+- name: Find matching db disk
+  ansible.builtin.set_fact:
+    db_disk_matches: "{{ unmounted_devices | selectattr('size', 'equalto', db_disk_size) | list }}"
+  when: use_db_disk
+
+- name: Set db disk facts
+  ansible.builtin.set_fact:
+    db_disk_mounted: "{{ db_disk_matches | length == 0 }}"
+    db_disk: "{{ '/dev/' + db_disk_matches[0].name if db_disk_matches | length > 0 else '' }}"
+  when: use_db_disk
+
+- name: Configure storage server (single disk)
+  ansible.builtin.command:
+    cmd: "/usr/bin/mgr-storage-server {{ data_disk }}"
+  become: true
+  when:
+    - not data_disk_mounted
+    - not use_db_disk
+
+- name: Configure storage server (dual disk)
+  ansible.builtin.command:
+    cmd: "/usr/bin/mgr-storage-server {{ data_disk }} {{ db_disk }}"
+  become: true
+  when:
+    - not data_disk_mounted
+    - use_db_disk
+    - not db_disk_mounted

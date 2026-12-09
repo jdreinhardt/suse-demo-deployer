@@ -1,0 +1,72 @@
+# --- Module-specific ---
+#
+# Defaults (variables.tf) are already sized for a demo: an m7i.xlarge Rancher
+# server plus a 3-node k3s-demo and a 3-node rke2-demo on t3.medium, all on
+# SLES 16. Override only what you want to change.
+
+# The downstream clusters, keyed by cluster name. Each entry becomes
+# node_count instances named <cluster>-1..N, every one of them an
+# etcd + control plane + worker member of that cluster.
+#
+#   distro              k3s | rke2 (required)
+#   node_count          default 3; must be odd, since every node is an etcd
+#                       member. Use 1 for a cheap single-node cluster.
+#   image               sles-16.0 | sl-micro-6.1, optionally :arm64 or
+#                       :x86_64; default sles-16.0, architecture from the
+#                       instance type
+#   instance_type       default node_instance_type below
+#   kubernetes_version  default: the Ansible role's own per-distro version.
+#                       Must carry the distro's suffix - the module checks.
+#   storage             longhorn | none; default longhorn on rke2, none on
+#                       k3s (which has local-path)
+#
+# clusters = {
+#   "k3s-demo" = {
+#     distro     = "k3s"
+#     node_count = 3
+#   }
+#   "rke2-demo" = {
+#     distro     = "rke2"
+#     node_count = 3
+#     # SLE Micro is the pairing SUSE Edge ships for RKE2. Not reboot-free:
+#     # a downstream node's distro is installed by rancher-system-agent, so
+#     # the method is Rancher's choice, and on a transactional root what it
+#     # stages needs a reboot first. The role handles that, but sles-16.0
+#     # is the safer pick for a demo you cannot babysit.
+#     image = "sl-micro-6.1"
+#   }
+# }
+
+# Smallest useful demo - one Rancher plus two single-node clusters:
+#
+# clusters = {
+#   "k3s-demo"  = { distro = "k3s", node_count = 1 }
+#   "rke2-demo" = { distro = "rke2", node_count = 1 }
+# }
+
+# --- Sizing ---
+# rancher_instance_type = "m7i.xlarge"   # 4 vCPU / 16 GiB = Rancher's "Small" tier floor.
+#                                        Not burstable on purpose: a server with
+#                                        several clusters attached runs continuously
+#                                        and would burn T-family credits. t3.xlarge
+#                                        is the cheaper 4/16 option, ideally with
+#                                        cpu_credits = "unlimited".
+# node_instance_type    = "t3.medium"    # RKE2's documented server minimum
+# rancher_image         = "sles-16.0"    # see the variable's note before using SLE Micro here
+# cpu_credits           = "standard"     # "unlimited" bursts, and can bill extra
+
+# --- How Rancher is addressed ---
+#
+# Default: rancher.<private_domain_name> in the private Route53 zone, served
+# with Rancher's own CA. Everything registering with Rancher is in this VPC,
+# so nothing public is needed.
+#
+# rancher_public_hostname = true   # sslip.io on the Elastic IP + Let's Encrypt;
+#                                  # only for registration from outside the VPC
+# rancher_hostname = "rancher.corp.example"   # your own DNS name
+# rancher_tls_source = "secret"               # your own certificate
+
+# --- Deployment-wide (set in the env file) ---
+# keypair_name, state_bucket and aws_region are passed by the demo tool.
+# Shown for reference only, for running tofu by hand.
+# keypair_name = "your-keypair-name"

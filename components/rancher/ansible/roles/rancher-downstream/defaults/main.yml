@@ -1,0 +1,81 @@
+#SPDX-License-Identifier: MIT-0
+---
+# defaults file for rancher-downstream
+
+# Kubernetes versions for the clusters Rancher provisions. The version suffix
+# is what tells Rancher which distro to install (+k3s1 / +rke2r1), so these
+# must match the distro declared for the cluster - a cluster's own
+# kubernetes_version in Terraform is checked for that, and overrides these.
+#
+# Rancher only accepts a version its own KDM release knows. Either check
+# Cluster Management -> Create -> Custom in the UI, or read the channel
+# directly, which is the quicker answer when picking a pin:
+#
+#   curl -s https://releases.rancher.com/kontainer-driver-metadata/release-v2.15/data.json \
+#     | jq -r '.rke2.releases[-6:][].version'
+#
+# Note the newest upstream build is not always in the channel: 1.36.6~rke2r2
+# exists as an RPM while KDM lists only v1.36.6+rke2r1.
+downstream_k3s_version: "v1.36.6+k3s1"
+downstream_rke2_version: "v1.36.6+rke2r1"
+
+# Every node joins as etcd + control plane + worker, so a 3-node cluster is a
+# 3-member etcd quorum and there are no dedicated workers. That is the right
+# shape for a demo cluster that is not running real workloads; split the roles
+# per node if you ever need to show a production topology.
+downstream_node_roles: "--etcd --controlplane --worker"
+
+# Seconds to wait for a cluster to report Ready with all of its nodes. A
+# 3-node RKE2 joins one node at a time, and each join pulls its own images on
+# a small instance.
+downstream_ready_timeout: 2700
+
+# Seconds to wait for Rancher to produce a cluster's registration command.
+# Rancher assigns the cluster ID, then CAPI creates the Cluster object minutes
+# later; until both exist, a node registration gets "machine not found".
+downstream_registration_timeout: 900
+
+# firewalld ships enabled on SLES 16 - same reasoning as the server role.
+downstream_disable_firewalld: true
+
+# Install the host packages Longhorn needs on every node before the clusters
+# are built, whether or not a cluster sets storage: longhorn, so it can also
+# be added later. nfs-client is only needed for RWX volumes. Set false if no
+# downstream cluster will ever want Longhorn. Why before the clusters:
+# docs/decisions/0007-longhorn-host-packages-first.md.
+downstream_install_storage_prereqs: true
+downstream_storage_packages:
+  - open-iscsi
+  - nfs-client
+
+# Which registration command to take from Rancher.
+#
+#   nodeCommand         - verifies the server certificate's CA. Correct when
+#                         Rancher has a real certificate, which it does on the
+#                         letsEncrypt path.
+#   insecureNodeCommand - skips the CA check, because with Rancher's own
+#                         self-signed certificate the agent cannot validate a
+#                         chain it has not been given. It still pins the CA it
+#                         downloads on first contact.
+#
+# Derived from rancher_tls_source, which the playbook sets for both plays.
+downstream_node_command_field: "{{ 'nodeCommand' if (rancher_tls_source | default('letsEncrypt')) == 'letsEncrypt' else 'insecureNodeCommand' }}"
+
+# Where the Rancher server keeps its kubeconfig and binaries. The tasks that
+# create the cluster records and poll for readiness are delegated to that
+# host, so they need its paths, not the node's. Rancher's local cluster runs
+# RKE2 (see the rancher-server role for why).
+rancher_server_kubeconfig: /etc/rancher/rke2/rke2.yaml
+rancher_server_bin_path: "/var/lib/rancher/rke2/bin:/opt/rke2/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin"
+
+# Reboot a node after its agent has installed the distro, when something
+# staged an update that only a reboot activates. On a transactional image
+# (SLE Micro) that is how the staged packages become the running system.
+# Same flag name as the mlm-clients role's mlm_reboot_transactional.
+downstream_reboot_if_needed: true
+
+# Longhorn, on the clusters whose storage is longhorn (default: the rke2
+# ones). The version defaults to the newest stable one in this Rancher's
+# chart catalog; pin it with "110.1.1+up1.12.2" and the like.
+downstream_longhorn_version: ""
+downstream_longhorn_timeout: 900

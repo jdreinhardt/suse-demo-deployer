@@ -1,0 +1,58 @@
+---
+- name: Configure MLM server
+  hosts: mlm_server
+  become: true
+  gather_facts: false
+
+  pre_tasks:
+    - name: Wait for host to become available
+      ansible.builtin.wait_for_connection:
+        timeout: 120
+        delay: 10
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+  roles:
+    - role: mlm-server
+      vars:
+        # The setup stage passes these from the env file's secrets as extra
+        # vars, which win over these; the environment lookups are for running
+        # the playbook by hand.
+        mlm_scc_username: "{{ lookup('env', 'MLM_SCC_USERNAME') }}"
+        mlm_scc_password: "{{ lookup('env', 'MLM_SCC_PASSWORD') }}"
+        # mlm_force_refresh: true
+
+        # Products whose channels get enabled and synced after the install.
+        # 'name' must match the product's friendly_name exactly. suse-demo passes
+        # the component's 'products' input instead (its default is this list).
+        # mlm_products: []
+        mlm_products:
+          - name: SUSE Linux Micro 6.1 x86_64
+            arch: x86_64
+          - name: Ubuntu 24.04
+            arch: amd64-deb
+          - name: Amazon Linux 2023 x86_64
+            arch: x86_64
+          - name: SUSE Linux Enterprise Server 16.0 x86_64
+            arch: x86_64
+          # - name: SUSE Linux Enterprise Server 15 SP7 x86_64
+          #   arch: x86_64
+
+#                    label                    | packages |  total  | exclusive
+# --------------------------------------------+----------+---------+-----------
+#  amazonlinux2023-x86_64                     |    37111 | 164 GB  | 146 GB
+#  ubuntu-2404-amd64-main-updates-amd64       |     6232 | 65 GB   | 6456 MB
+#  ubuntu-2404-amd64-main-security-amd64      |     5078 | 63 GB   | 3680 MB
+#  sle-product-sles_sap-16.0-x86_64           |    15083 | 43 GB   | 646 MB
+#  sle-product-sles-16.0-x86_64               |    14726 | 42 GB   | 62 kB
+#  sl-micro-6.1-pool-x86_64                   |     3662 | 22 GB   | 22 GB
+#  ubuntu-2404-amd64-main-amd64               |     6099 | 8450 MB | 8450 MB
+#  multi-linux-managertools-sle-16-x86_64-sap |       51 | 724 MB  | 0 bytes
+#  multi-linux-managertools-sle-16-x86_64     |       51 | 724 MB  | 0 bytes
+#  managertools-sl-micro-6.1-x86_64           |       74 | 436 MB  | 436 MB
+#  managertools-ubuntu2404-updates-amd64      |       41 | 286 MB  | 286 MB
+#  managertools-el9-updates-x86_64-amazon     |       25 | 279 MB  | 279 MB
+#  managertools-el9-pool-x86_64-amazon        |        8 | 72 MB   | 72 MB
+#  sle-16.0-installer-updates-x86_64-sap      |        1 | 429 kB  | 0 bytes
+#  sle-16.0-installer-updates-x86_64          |        1 | 429 kB  | 0 bytes
