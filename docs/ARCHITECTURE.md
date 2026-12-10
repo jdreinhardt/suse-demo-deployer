@@ -7,9 +7,14 @@ An automated deployment system for demo environments. The deployed environment c
   - Downstream K3s and RKE2 clusters provisioned by Rancher, 3 nodes each by
     default (opt-in, with Rancher)
   - 1 SUSE Virtualization (Harvester) cluster, imported into Rancher (opt-in)
+  - 1 Amazon EKS cluster in the demo VPC, imported into Rancher (opt-in)
+  - Liz, the AI assistant in Rancher, backed by Amazon Bedrock (opt-in)
+  - Application Collection charts on the downstream clusters, through Fleet (opt-in)
 
-An EKS cluster can be created from the Rancher UI, but nothing here deploys
-one. It must be placed in the demo VPC's subnets to register; see the README.
+Each component has its own README under `components/<name>/`. An EKS
+cluster created from the Rancher UI instead of by the `eks` component must be
+placed in the demo VPC's subnets to register; see
+[rancher's notes](../components/rancher/README.md#notes).
 
 Everything is driven by the `suse-demo` CLI (`src/suse_demo/`) from one environment
 file, `envs/<name>.yaml` (see [`envs/example.yaml`](../envs/example.yaml)). It

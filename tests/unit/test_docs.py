@@ -10,7 +10,16 @@ import pytest
 from suse_demo.cli import cli
 
 REPO = Path(__file__).resolve().parents[2]
-DOCS = sorted([REPO / "README.md", REPO / "tests" / "README.md", *(REPO / "docs").rglob("*.md"), *(REPO / "catalog").glob("*.md")])
+DOCS = sorted(
+    [
+        REPO / "README.md",
+        REPO / "tests" / "README.md",
+        *(REPO / "docs").rglob("*.md"),
+        *(REPO / "catalog").glob("*.md"),
+        *(REPO / "components").rglob("*.md"),
+        *(REPO / "examples").rglob("*.md"),
+    ]
+)
 
 
 def anchors(markdown: Path) -> set[str]:
@@ -48,7 +57,7 @@ def commands(group: click.Group, prefix: str = "") -> set[str]:
 
 
 def test_readme_lists_every_command():
-    block = (REPO / "README.md").read_text().split("### Commands", 1)[1].split("```")[1]
+    block = (REPO / "README.md").read_text().split("## Commands", 1)[1].split("```")[1]
     listed = {
         " ".join(line.split()[1:3]) if line.split()[1] == "component" else line.split()[1]
         for line in block.splitlines()

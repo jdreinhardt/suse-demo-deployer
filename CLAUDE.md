@@ -8,7 +8,8 @@ tears down.
 
 Read before changing things:
 
-- [README.md](README.md): what it does and how it is used.
+- [README.md](README.md): what it does and how it is used; each bundled
+  component's own setup and caveats are in `components/<name>/README.md`.
 - [docs/DESIGN.md](docs/DESIGN.md): why it is shaped this way (environment
   file, component definition, lifecycle, resume, state, secrets, names).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the AWS side: network,
