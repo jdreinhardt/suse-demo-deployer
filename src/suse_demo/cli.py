@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import sys
 import threading
@@ -15,6 +17,7 @@ from pathlib import Path
 import click
 import yaml
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
+from click.shell_completion import CompletionItem
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
@@ -23,20 +26,84 @@ from rich.text import Text
 from . import __version__, aws, graph, migrate, operations, paths, proc, trust
 from . import backend as backend_mod
 from . import hosts as hosts_mod
+from . import logs as logs_mod
 from . import permissions as permissions_mod
 from . import schema as schema_mod
 from . import sources as sources_mod
 from . import ttl as ttl_mod
 from .errors import DemoError, ValidationError
-from .model import Environment, load_component, suggestion_problems
+from .model import Environment, load_component, load_environment, resolve_env_path, suggestion_problems
 from .runner import Session, plan, show_graph
 
 console = Console()
 err = Console(stderr=True)
 
+# --- Shell completion (see "Shell completion" in the README) ----------------------
+# Each reads only files, never AWS, so a Tab never waits on the network.
+
+
+def _complete_env(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
+    """Names in envs/; a path once there is a slash in it."""
+    if "/" in incomplete or incomplete.startswith((".", "~")):
+        return [CompletionItem(incomplete, type="file")]
+    folder = Path("envs")
+    names = sorted(path.stem for path in folder.glob("*.yaml")) if folder.is_dir() else []
+    return [CompletionItem(name) for name in names if name.startswith(incomplete)]
+
+
+def _env_file(ctx: click.Context) -> tuple[Path, dict] | None:
+    """The file -e names, and what it holds, or None if it cannot be read."""
+    name = ctx.params.get("env_name")
+    if not name:
+        return None
+    try:
+        path = resolve_env_path(name)
+        raw = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError):
+        return None
+    return (path, raw) if isinstance(raw, dict) else None
+
+
+def _complete_components(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
+    found = _env_file(ctx)
+    components = (found[1].get("components") if found else None) or {}
+    given = ctx.params.get(param.name) or ()
+    given = set(given) if isinstance(given, tuple) else {given}
+    return [CompletionItem(name) for name in components if name.startswith(incomplete) and name not in given]
+
+
+def _complete_stages(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
+    """component.stage, from the components' definitions (bundled ones too)."""
+    found = _env_file(ctx)
+    if found is None:
+        return []
+    try:
+        env = load_environment(found[0], check=False)
+    except Exception:  # noqa: BLE001 - nothing to offer is better than a traceback at a Tab
+        return []
+    ids = [f"{name}.{stage}" for name, config in env.components.items() for stage in config.definition.stages]
+    return [CompletionItem(stage_id) for stage_id in ids if stage_id.startswith(incomplete)]
+
+
+def _complete_logs(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
+    found = _env_file(ctx)
+    if found is None or not isinstance(found[1].get("name"), str):
+        return []
+    folder = paths.EnvPaths(found[0], found[1]["name"]).logs
+    names = [logs_mod.name_of(path) for path in logs_mod.available(folder)]
+    return [CompletionItem(name) for name in names if name.startswith(incomplete)]
+
+
 ENV_OPTION = click.option(
-    "-e", "--env", "env_name", required=True, metavar="ENV", help="Environment: a name in envs/ or a path to a YAML file"
+    "-e",
+    "--env",
+    "env_name",
+    required=True,
+    metavar="ENV",
+    help="Environment: a name in envs/ or a path to a YAML file",
+    shell_complete=_complete_env,
 )
+COMPONENTS_ARGUMENT = click.argument("components", nargs=-1, shell_complete=_complete_components)
 
 
 REPORT = operations.Reporter(console, err, click.confirm)
@@ -97,7 +164,7 @@ def validate(env_name: str, offline: bool, principal: str | None) -> None:
 
 @cli.command(name="plan")
 @ENV_OPTION
-@click.argument("components", nargs=-1)
+@COMPONENTS_ARGUMENT
 @click.option("--graph", "graph_only", is_flag=True, help="Only show which stages wait for which; touches nothing")
 def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool) -> None:
     """tofu plan every terraform stage whose inputs exist."""
@@ -116,8 +183,8 @@ def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool) -> No
 
 @cli.command()
 @ENV_OPTION
-@click.argument("components", nargs=-1)
-@click.option("--until", metavar="COMPONENT.STAGE", help="Stop after this stage (and what it needs)")
+@COMPONENTS_ARGUMENT
+@click.option("--until", metavar="COMPONENT.STAGE", help="Stop after this stage (and what it needs)", shell_complete=_complete_stages)
 @click.option("--parallel", default=4, show_default=True, type=click.IntRange(min=1), help="Stages run at once")
 @click.option("-v", "--verbose", is_flag=True, help="Stream tofu and ansible output")
 @click.option("--skip-checks", is_flag=True, help="Skip the AWS checks validate runs (key pair, quotas, images, state bucket)")
@@ -136,7 +203,7 @@ def up(env_name: str, components: tuple[str, ...], until: str | None, parallel: 
 
 @cli.command()
 @ENV_OPTION
-@click.argument("components", nargs=-1)
+@COMPONENTS_ARGUMENT
 @click.option("--cascade", is_flag=True, help="Also take down components that depend on COMPONENTS")
 @click.option("-y", "--yes", is_flag=True, help="Do not ask for confirmation")
 @click.option("-v", "--verbose", is_flag=True, help="Stream tofu and ansible output")
@@ -212,7 +279,7 @@ def _print_component(name: str, data: dict) -> None:
 
 @cli.command()
 @ENV_OPTION
-@click.argument("components", nargs=-1)
+@COMPONENTS_ARGUMENT
 @click.option("--all", "show_all", is_flag=True, help="Also every stage output (sensitive ones are hidden)")
 @click.option("--json", "as_json", is_flag=True, help="Print everything as JSON, for scripts (implies --all)")
 def outputs(env_name: str, components: tuple[str, ...], show_all: bool, as_json: bool) -> None:
@@ -307,7 +374,7 @@ def _approve(configs: list, yes: bool) -> list[str]:
 
 @cli.command(name="trust")
 @ENV_OPTION
-@click.argument("components", nargs=-1)
+@COMPONENTS_ARGUMENT
 @click.option("-y", "--yes", is_flag=True, help="Approve without asking")
 def trust_cmd(env_name: str, components: tuple[str, ...], yes: bool) -> None:
     """Approve the environment's external components (or COMPONENTS) to run here."""
@@ -331,7 +398,7 @@ def trust_cmd(env_name: str, components: tuple[str, ...], yes: bool) -> None:
 
 @cli.command()
 @ENV_OPTION
-@click.argument("components", nargs=-1)
+@COMPONENTS_ARGUMENT
 @click.option("-y", "--yes", is_flag=True, help="Trust the new versions without asking")
 def update(env_name: str, components: tuple[str, ...], yes: bool) -> None:
     """Fetch git and archive sources afresh (all, or COMPONENTS) and record what they resolve to."""
@@ -430,7 +497,7 @@ def _yaml_actions(actions: list[str], indent: str = "    ") -> list[str]:
 
 @component.command(name="check-permissions")
 @ENV_OPTION
-@click.argument("components", nargs=-1)
+@COMPONENTS_ARGUMENT
 @click.option("--since", metavar="WHEN", help="Start of the period: 90m, 6h, 2d or an ISO time (default: the first run in the logs)")
 @click.option("--user", metavar="NAME", help="Whose calls to read: an IAM user name or a role session name (default: yours)")
 def check_permissions(env_name: str, components: tuple[str, ...], since: str | None, user: str | None) -> None:
@@ -605,7 +672,7 @@ def ttl() -> None:
 
 
 @ttl.command(name="show")
-@click.option("-e", "--env", "env_name", metavar="ENV", help="One environment; every one in --dir without it")
+@click.option("-e", "--env", "env_name", metavar="ENV", help="One environment; every one in --dir without it", shell_complete=_complete_env)
 @click.option("--dir", "folder", default="envs", show_default=True, type=click.Path(path_type=Path))
 def ttl_show(env_name: str | None, folder: Path) -> None:
     """Show when environments expire, and who tears them down."""
@@ -680,7 +747,7 @@ def ttl_clear(env_name: str) -> None:
 
 
 @ttl.command(name="down")
-@click.option("-e", "--env", "env_name", metavar="ENV", help="Only this environment, if it has expired")
+@click.option("-e", "--env", "env_name", metavar="ENV", help="Only this environment, if it has expired", shell_complete=_complete_env)
 @click.option("--dir", "folder", default="envs", show_default=True, type=click.Path(path_type=Path))
 @click.option("-y", "--yes", is_flag=True, help="Do not ask before destroying each one")
 @click.option("-v", "--verbose", is_flag=True, help="Stream tofu and ansible output")
@@ -743,7 +810,7 @@ MANAGED_POLICY_LIMIT = 6144  # characters, not counting whitespace
 
 @cli.command(name="permissions")
 @ENV_OPTION
-@click.argument("components", nargs=-1)
+@COMPONENTS_ARGUMENT
 @click.option("--policy", "as_policy", is_flag=True, help="Print an IAM policy that grants them, as JSON")
 def permissions_cmd(env_name: str, components: tuple[str, ...], as_policy: bool) -> None:
     """List the AWS actions the environment (or COMPONENTS and what they need) calls.
@@ -802,7 +869,87 @@ def unlock(env_name: str) -> None:
 
 @cli.command()
 @ENV_OPTION
-@click.argument("component")
+@click.argument("host", required=False)
+@click.argument("command", nargs=-1)
+@click.option("-l", "--user", help="Log in as this user rather than the one the host lists")
+@click.option("--print", "print_only", is_flag=True, help="Print the ssh command rather than running it")
+def ssh(env_name: str, host: str | None, command: tuple[str, ...], user: str | None, print_only: bool) -> None:
+    """Log in to HOST over SSH, or run COMMAND there (after --); list the hosts without HOST.
+
+    HOST is a name from 'suse-demo outputs', its FQDN, or the start of a name.
+    The key is aws.private_key. A host with only a private IP is reached
+    through a host of the same component that has a public one."""
+    if host is None:
+        env, rows = operations.env_hosts(REPORT, env_name)
+        if not rows:
+            console.print("No hosts: nothing that lists hosts is deployed.")
+            return
+        table = Table(box=None, pad_edge=False, header_style="bold")
+        for column in ("host", "component", "public_ip", "private_ip", "user"):
+            table.add_column(HOST_HEADERS.get(column, column.capitalize()))
+        for row in rows:
+            table.add_row(*[escape(str(row.get(c) or "")) for c in ("host", "component", "public_ip", "private_ip", "user")])
+        console.print(table)
+        console.print(f"[dim]'suse-demo ssh -e {escape(env_name)} HOST' logs in to one.[/dim]", highlight=False)
+        return
+    argv = operations.ssh_command(REPORT, env_name, host, user, command)
+    if print_only:
+        click.echo(shlex.join(argv))
+        return
+    if shutil.which("ssh") is None:
+        raise DemoError("ssh is not on PATH")
+    sys.stdout.flush()
+    os.execvp("ssh", argv)
+
+
+@cli.command()
+@ENV_OPTION
+@click.argument("stage", required=False, shell_complete=_complete_logs)
+@click.option("-f", "--follow", "follow_on", is_flag=True, help="Keep printing what the log gains, until Ctrl-C")
+@click.option("--all", "whole", is_flag=True, help="Every run in the log, not only the last")
+def logs(env_name: str, stage: str | None, follow_on: bool, whole: bool) -> None:
+    """Show STAGE's log from its last run on this machine; list the logs without STAGE.
+
+    STAGE is component.stage, component.stage.plan for its plan, a component
+    with one logged stage, or tool for the tool's own log. Only runs on this
+    machine wrote here; a run on another machine keeps its logs there."""
+    env = _load(env_name, check=False, shared=False)
+    folder = env.paths.logs
+    if stage is None:
+        found = logs_mod.available(folder)
+        if not found:
+            console.print(f"No logs in {folder}: nothing has run on this machine.", highlight=False)
+            return
+        table = Table(box=None, pad_edge=False, header_style="bold")
+        for column in ("log", "last written", "size"):
+            table.add_column(column)
+        for path in found:
+            info = path.stat()
+            written = datetime.fromtimestamp(info.st_mtime).strftime("%Y-%m-%d %H:%M")
+            table.add_row(logs_mod.name_of(path), written, f"{info.st_size / 1024:.1f} KB")
+        console.print(table)
+        console.print(f"[dim]'suse-demo logs -e {escape(env_name)} LOG' shows one; -f follows it.[/dim]", highlight=False)
+        return
+    stage_ids = [f"{name}.{s}" for name, config in env.components.items() for s in config.definition.stages]
+    path = logs_mod.find(folder, stage, stage_ids)
+    shown = 0
+    if path.exists():
+        data = path.read_bytes()
+        shown = len(data)
+        text = data.decode(errors="replace")
+        click.echo(text if whole else logs_mod.last_run(text), nl=False)
+    elif not follow_on:
+        raise DemoError(f"{stage} has no log yet: it has not run on this machine")
+    if follow_on:
+        try:
+            logs_mod.follow(path, lambda chunk: click.echo(chunk, nl=False), start=shown)
+        except KeyboardInterrupt:
+            pass
+
+
+@cli.command()
+@ENV_OPTION
+@click.argument("component", shell_complete=_complete_components)
 def inputs(env_name: str, component: str) -> None:
     """Show COMPONENT's inputs as the environment resolves them, defaults included."""
     env = _load(env_name, check=False, shared=False)

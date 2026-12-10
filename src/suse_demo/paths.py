@@ -94,6 +94,7 @@ class EnvPaths:
         self.status = self.root / "status.json"
         self.ttl = self.root / "ttl.json"
         self.lock = self.root / "lock"
+        self.known_hosts = self.root / "known_hosts"  # suse-demo ssh's host keys, gone with a full down
         self.local_state = self.root / "state"
 
     def component(self, component: str) -> Path:

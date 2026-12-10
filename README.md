@@ -282,6 +282,9 @@ suse-demo status -e ENV                     each stage's progress
 suse-demo outputs -e ENV [COMPONENTS]       URLs, credentials and a table of hosts
               [--all] [--json]              --all adds every stage output; --json for scripts
 suse-demo inputs -e ENV COMPONENT           a component's inputs, defaults included
+suse-demo ssh -e ENV [HOST] [-- COMMAND]    log in to a host, or run COMMAND there
+              [-l USER] [--print]           without HOST, list the hosts
+suse-demo logs -e ENV [LOG] [-f] [--all]    a stage's log from its last run here
 suse-demo permissions -e ENV [COMPONENTS]   the AWS actions they need, per component
               [--policy]                    as an IAM policy (JSON)
 suse-demo migrate-state -e ENV --to KIND    move the state to another backend
@@ -310,6 +313,35 @@ suse-demo edit -e ENV                       an environment file, with the wizard
 `suse-demo up mlm` brings up `mlm` and what it depends on. A re-run skips every
 stage whose inputs and code are unchanged, so after a failure fix the cause and
 run the same command again.
+
+### Hosts, logs and shell completion
+
+- **`suse-demo ssh -e <name> <host>`** logs in to a host that `outputs`
+  lists, with the environment's key and the host's user. The host can be
+  named by its name, its FQDN or the start of its name; without one, the
+  command lists the hosts. Anything after `--` runs on the host instead
+  (`suse-demo ssh -e demo mlm -- uptime`). A host with
+  only a private IP, such as an MLM client, is reached through a host of the
+  same component that has a public one. Host keys are kept in
+  `.build/<name>/known_hosts` rather than `~/.ssh`, and a full `down` clears
+  them; if a host was replaced without one, delete that file. `--print`
+  prints the ssh command instead of running it.
+- **`suse-demo logs -e <name> <stage>`** prints a stage's log
+  (`mlm.server`) from the last run that did something; `--all` prints every
+  run, and `-f` keeps printing as a running stage writes. It also takes
+  `mlm.server.plan` for the plan, a component with one logged stage, and
+  `tool` for the tool's own log. Without a name it lists the logs. These are
+  the runs on this machine; a run elsewhere keeps its logs there.
+- **Shell completion** fills in commands, options, environment names, and,
+  from the chosen environment file, component names, `--until` stages and
+  log names. It reads only files, never AWS. Turn it on in your shell's
+  startup file:
+
+  ```bash
+  eval "$(_SUSE_DEMO_COMPLETE=zsh_source suse-demo)"    # ~/.zshrc
+  eval "$(_SUSE_DEMO_COMPLETE=bash_source suse-demo)"   # ~/.bashrc
+  _SUSE_DEMO_COMPLETE=fish_source suse-demo | source    # ~/.config/fish/config.fish
+  ```
 
 ## The TUI
 

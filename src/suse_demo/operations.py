@@ -25,7 +25,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.text import Text
 
-from . import aws, checks, refs, trust, ttl_aws
+from . import aws, checks, graph, refs, trust, ttl_aws
 from . import backend as backend_mod
 from . import hosts as hosts_mod
 from . import snapshot as snapshot_mod
@@ -295,6 +295,8 @@ def down(
         try:
             ok = run(runner.run)
             forget_ttl_if_gone(r, session, ok)
+            if ok and not session.status.get("stages"):
+                env.paths.known_hosts.unlink(missing_ok=True)  # the next deploy's hosts have new keys
             return ok, names, env
         finally:
             session.store.release()
@@ -487,6 +489,31 @@ def component_outputs(session: Session, name: str, show_all: bool) -> dict:
             if values:
                 result["outputs"][stage.name] = values
     return result
+
+
+def env_hosts(r: Reporter, env_name: str) -> tuple[Environment, list[dict]]:
+    """Every host the deployed components list (as outputs shows them), each
+    with its component, for suse-demo ssh."""
+    env = load(r, env_name, check=False)
+    rows: list[dict] = []
+    seen: set[str] = set()
+    with Session(env, r.out) as session:
+        session.load_status()
+        for name in graph.with_dependencies(env, list(env.enabled())):
+            for row in component_outputs(session, name, show_all=False)["hosts"]:
+                if row["host"] not in seen:
+                    seen.add(row["host"])
+                    rows.append({**row, "component": name})
+    return env, rows
+
+
+def ssh_command(r: Reporter, env_name: str, host: str, user: str | None = None, command: tuple[str, ...] = ()) -> list[str]:
+    """The ssh command line that logs in to host (see hosts.ssh_command)."""
+    env, rows = env_hosts(r, env_name)
+    target = hosts_mod.pick(rows, host)
+    env.paths.ensure(env.paths.root)
+    key = str(Path(env.aws["private_key"]).expanduser())
+    return hosts_mod.ssh_command(target, rows, key, str(env.paths.known_hosts), user, command)
 
 
 @dataclass
