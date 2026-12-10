@@ -323,4 +323,10 @@ def tagged_resources(env: Environment) -> list[str]:
         live = live_ec2_ids(ec2, kind, ids)
         if live is not None:
             gone.update(i for i in ids if i not in live)
-    return [a for a in arns if not ((parsed := _ec2_type_and_id(a)) and parsed[1] in gone)]
+    found = [a for a in arns if not ((parsed := _ec2_type_and_id(a)) and parsed[1] in gone)]
+    # A TTL's schedule cannot be tagged, so it is found by its name (ttl_aws.py).
+    try:
+        found.append(sess.client("scheduler").get_schedule(Name=f"{env.name}-ttl", GroupName="default")["Arn"])
+    except (ClientError, BotoCoreError):
+        pass  # none, or no permission to look: what is tagged still stands
+    return found

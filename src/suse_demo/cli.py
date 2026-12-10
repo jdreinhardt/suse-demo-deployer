@@ -618,6 +618,8 @@ def ttl_show(env_name: str | None, folder: Path) -> None:
                 f"[dim]Set from ttl: {escape(row.record.after)} (teardown: {row.record.teardown}) on {ttl_mod.when(row.record.applied)}.[/dim]",
                 highlight=False,
             )
+            if row.record.torn_down and (log := row.record.last_run.get("log")):
+                console.print(f"[dim]The teardown's log: {escape(log)}[/dim]", highlight=False)
         return
     if not rows:
         console.print(f"No environment files in {folder}/.")
@@ -640,14 +642,21 @@ def ttl_show(env_name: str | None, folder: Path) -> None:
                 setting.teardown if setting else "",
             )
             continue
-        expires = (
-            Text("cleared", style="dim")
-            if not record.active
-            else Text(ttl_mod.when(record.expires), style="red" if record.expired() else "")
-        )
-        left = record.short() if record.active and not record.expired() else ""
+        if not record.active:
+            expires = Text("cleared", style="dim")
+        elif record.torn_down:
+            expires = Text("torn down", style="yellow")
+        else:
+            expires = Text(ttl_mod.when(record.expires), style="red" if record.expired() else "")
+        left = record.short() if record.pending and not record.expired() else ""
         table.add_row(row.env.name, record.after, expires, left, record.teardown)
     console.print(table)
+    for row in rows:
+        if row.record is not None and row.record.torn_down:
+            note = ttl_mod.leftovers_note(row.env.name)
+            console.print(f"[yellow]{escape(row.env.name)}:[/yellow] {escape(note[0].upper() + note[1:])}.", highlight=False)
+        elif row.record is not None and (last := row.record.last_run_text()):
+            console.print(f"[red]{escape(row.env.name)}:[/red] {escape(last[0].upper() + last[1:])}.", highlight=False)
 
 
 @ttl.command(name="extend")

@@ -119,7 +119,7 @@ def test_the_ttl_record_goes_with_the_state(scripted):
     assert json.loads(s3().get_object(Bucket=BUCKET, Key="t1/_demo/ttl.json")["Body"].read()) == local
 
 
-def test_a_ttl_moved_to_local_state_is_torn_down_locally(scripted):
+def test_a_ttl_moved_to_local_state_is_torn_down_locally(scripted, codebuild):
     scripted.env({"app": {"src": "app"}}, state=S3_STATE, ttl="8h")
     scripted.trusted_up()
     assert json.loads(s3().get_object(Bucket=BUCKET, Key="t1/_demo/ttl.json")["Body"].read())["teardown"] == "aws"

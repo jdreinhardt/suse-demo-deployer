@@ -145,6 +145,26 @@ class Migration:
         self.say(f"  moved {stage.id} ({count} resource{'s' if count != 1 else ''})")
         return True
 
+    def unschedule(self, ttl: dict) -> dict:
+        """The TTL's pieces in AWS read the old bucket, so a teardown in AWS
+        would act on the state left there: they go. Returns the record for
+        the new backend, whose teardown is local when it is not s3, since a
+        build in AWS cannot read state kept on a laptop."""
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        from . import ttl_aws
+
+        try:
+            gone = ttl_aws.remove(self.env)
+            if gone:
+                self.say(f"  removed the TTL's {', '.join(gone)}; {_unschedule_note(self.env.name, self.target.kind)}")
+        except (ClientError, BotoCoreError, DemoError) as exc:
+            self.say(
+                f"  ! the TTL's pieces in AWS could not be removed ({exc}): delete schedule {self.env.name}-ttl "
+                "before it fires, or 'suse-demo sweep' its roles and project"
+            )
+        return ttl if self.target.kind == "s3" else {**ttl, "teardown": "local"}
+
     def run(self) -> int:
         stages = self.plan()
         if note := self.target.prepare():
@@ -156,13 +176,19 @@ class Migration:
         store = self.target.store()
         store.save(self.session.status)
         if (ttl := self.session.store.load_ttl()) is not None:
-            if self.target.kind != "s3" and ttl.get("teardown") == "aws":
-                ttl = {**ttl, "teardown": "local"}  # a build in AWS cannot read state kept on a laptop
+            if ttl.get("teardown") == "aws":
+                ttl = self.unschedule(ttl)
             store.save_ttl(ttl)
         lock = self.env.lock
         if lock is not None and lock.path.exists():
             store.write_lock(lock.path.read_text())
         return moved
+
+
+def _unschedule_note(env_name: str, target_kind: str) -> str:
+    if target_kind == "s3":
+        return f"'suse-demo up -e {env_name}' schedules it again from the new bucket"
+    return f"teardown is now local: 'suse-demo ttl down -e {env_name}' takes it down once it has expired"
 
 
 def _tofu() -> str:

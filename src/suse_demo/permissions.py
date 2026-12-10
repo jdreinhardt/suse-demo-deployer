@@ -33,13 +33,15 @@ POLICY_ONLY_ACTIONS = {
         "ec2:DescribeSubnets", "ec2:DescribeSecurityGroups", "ec2:DescribeSecurityGroupRules",
         "ec2:DescribeRouteTables", "ec2:DescribeInternetGateways", "ec2:DescribeVpcEndpoints",
         "ec2:DescribeAddresses", "ec2:DescribeNetworkInterfaces", "ec2:DescribeManagedPrefixLists",
+        # What a TTL's teardown in AWS leaves (ttl_aws.py).
+        "scheduler:GetSchedule", "scheduler:DeleteSchedule", "codebuild:DeleteProject",
     ],
 }  # fmt: skip
 # IAM actions on the roles and instance profiles components create. Their names
 # are account-wide, so they carry the environment's name (<env>-...), and these
 # are granted, and checked, on <env>-* only.
 IAM_ROLE_ACTIONS = {
-    "CreateRole", "DeleteRole", "GetRole", "TagRole", "UntagRole", "UpdateRole", "PassRole",
+    "CreateRole", "DeleteRole", "GetRole", "TagRole", "UntagRole", "UpdateRole", "UpdateAssumeRolePolicy", "PassRole",
     "AttachRolePolicy", "DetachRolePolicy", "ListAttachedRolePolicies", "ListRolePolicies",
     "PutRolePolicy", "GetRolePolicy", "DeleteRolePolicy", "ListInstanceProfilesForRole",
 }  # fmt: skip
@@ -51,6 +53,15 @@ IAM_PROFILE_ACTIONS = {
 # files, all under <env>/ in the bucket.
 S3_BUCKET_ACTIONS = ["s3:ListBucket", "s3:CreateBucket", "s3:PutBucketVersioning", "s3:PutBucketPublicAccessBlock"]
 S3_OBJECT_ACTIONS = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+# What up, ttl extend, ttl clear and down call for a TTL with teardown: aws
+# (ttl_aws.py): the environment's two roles, its CodeBuild project and its
+# schedule. The roles are <env>-ttl-*, inside the <env>-* the components' roles use.
+TTL_ROLE_ACTIONS = [
+    "iam:CreateRole", "iam:GetRole", "iam:TagRole", "iam:UpdateAssumeRolePolicy", "iam:PutRolePolicy",
+    "iam:ListRolePolicies", "iam:DeleteRolePolicy", "iam:DeleteRole", "iam:PassRole",
+]  # fmt: skip
+TTL_PROJECT_ACTIONS = ["codebuild:BatchGetProjects", "codebuild:CreateProject", "codebuild:UpdateProject", "codebuild:DeleteProject"]
+TTL_SCHEDULE_ACTIONS = ["scheduler:GetSchedule", "scheduler:CreateSchedule", "scheduler:UpdateSchedule", "scheduler:DeleteSchedule"]
 # Services with no region: aws:RequestedRegion is us-east-1 for them whatever
 # region the environment is in, so a region condition would block them.
 GLOBAL_SERVICES = {"iam", "route53", "sts", "organizations", "cloudfront"}
@@ -95,12 +106,15 @@ def partition(region: str) -> str:
     return "aws"
 
 
-def needed(env: Environment, names: list[str] | set[str] | None = None, for_policy: bool = False, account: str = "*") -> Needs:
+def needed(
+    env: Environment, names: list[str] | set[str] | None = None, for_policy: bool = False, account: str = "*", ttl: bool = True
+) -> Needs:
     """What the components in names (default: every enabled one) and the tool need.
 
     for_policy adds what a policy should grant but a check should not ask
     about (see POLICY_ONLY_ACTIONS). account goes in IAM ARNs: a policy can use
-    "*", the simulator needs the real one."""
+    "*", the simulator needs the real one. ttl adds what a TTL with teardown:
+    aws needs, for an environment that has one."""
     part = partition(env.region)
     iam = f"arn:{part}:iam::{account}"
     needs = Needs()
@@ -122,6 +136,13 @@ def needed(env: Environment, names: list[str] | set[str] | None = None, for_poli
         for owner, actions in POLICY_ONLY_ACTIONS.items():
             for action in actions:
                 needs.add(action, owner)
+    if ttl and env.ttl is not None and env.ttl.teardown == "aws" and env.backend == "s3":
+        for action in TTL_ROLE_ACTIONS:
+            needs.add(action, "the TTL", f"{iam}:role/{env.name}-*", "DemoRoles")
+        for action in TTL_PROJECT_ACTIONS:
+            needs.add(action, "the TTL", f"arn:{part}:codebuild:{env.region}:{account}:project/{env.name}-ttl", "DemoTtlProject")
+        for action in TTL_SCHEDULE_ACTIONS:
+            needs.add(action, "the TTL", f"arn:{part}:scheduler:{env.region}:{account}:schedule/default/{env.name}-ttl", "DemoTtlSchedule")
     if env.backend == "s3":
         # Bucket policies are often limited to the bucket, so simulate (and
         # grant) against it rather than "*".

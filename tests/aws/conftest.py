@@ -67,3 +67,29 @@ def clients(monkeypatch) -> Clients:
 @pytest.fixture
 def project(workspace, tmp_path, monkeypatch) -> Project:
     return Project(workspace, tmp_path, monkeypatch)
+
+
+@pytest.fixture
+def codebuild(clients):
+    """moto's CodeBuild, with the UpdateProject it does not have, and taking
+    a NO_SOURCE project without a location, as CodeBuild does."""
+    real = boto3.client("codebuild", region_name=REGION)
+
+    def located(settings: dict) -> dict:
+        return {**settings, "source": {"location": "none", **settings["source"]}}
+
+    class CodeBuild:
+        updates: list[dict] = []
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def create_project(self, **settings):
+            return real.create_project(**located(settings))
+
+        def update_project(self, **settings):
+            self.updates.append(settings)
+            real.delete_project(name=settings["name"])
+            real.create_project(**located(settings))
+
+    return clients.add("codebuild", CodeBuild())

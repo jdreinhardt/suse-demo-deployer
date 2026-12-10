@@ -13,8 +13,11 @@ record goes, and adding ttl: later applies it again. A full down removes the
 record too, so the next deploy is a first deploy.
 
 Who tears an expired environment down is the setting's teardown. `local`
-means nobody does by themself: `suse-demo ttl down` does. `aws` will mean a
-build in AWS at expiry; until that exists it works as local, and says so.
+means nobody does by themself: `suse-demo ttl down` does. `aws` means a build
+in AWS at expiry (ttl_aws.py). One that succeeds marks the record torn down
+rather than removing it, because it leaves its roles, project and snapshot
+behind, and the record is what tells the user so; a full down removes them
+and the record.
 """
 
 from __future__ import annotations
@@ -25,10 +28,12 @@ from datetime import UTC, datetime, timedelta
 from .checks import Finding
 from .model import Environment, TtlSetting
 
-AWS_NOT_BUILT = (
-    "teardown in AWS is not available yet, so nothing tears {name} down by itself: once it has expired, 'suse-demo ttl down -e {name}' does"
-)
+AWS = "a build in AWS tears {name} down when it expires"
 LOCAL = "nothing tears {name} down by itself: once it has expired, 'suse-demo ttl down -e {name}' does"
+LEFTOVERS = (
+    "its teardown roles, CodeBuild project and snapshot are still in AWS (they cost nothing): "
+    "'suse-demo down -e {name}' removes them, or 'suse-demo sweep -e {name} --delete' the roles and the project"
+)
 
 
 def now() -> datetime:
@@ -69,8 +74,8 @@ class Record:
     applied: datetime
     expires: datetime
     cleared: datetime | None = None
-    # The last teardown away from this machine that did not finish the job:
-    # {"at", "result", "message"}. One that succeeds removes the record.
+    # The last teardown in AWS: {"at", "result", "message", "log"}. When its
+    # result is destroyed, the record says what that left behind (LEFTOVERS).
     last_run: dict | None = None
 
     @classmethod
@@ -105,14 +110,26 @@ class Record:
     def active(self) -> bool:
         return self.cleared is None
 
+    @property
+    def torn_down(self) -> bool:
+        """A build in AWS destroyed the environment; only its own pieces are left."""
+        return bool(self.last_run) and self.last_run.get("result") == "destroyed"
+
+    @property
+    def pending(self) -> bool:
+        """Something will, or should, still tear the environment down."""
+        return self.active and not self.torn_down
+
     def expired(self, at: datetime | None = None) -> bool:
-        return self.active and (at or now()) >= self.expires
+        return self.pending and (at or now()) >= self.expires
 
     def describe(self, at: datetime | None = None) -> str:
         """One line: when it expires and how long that is from now."""
         at = at or now()
         if not self.active:
             return f"cleared {when(self.cleared)}" if self.cleared else "cleared"
+        if self.torn_down:
+            return f"was torn down in AWS {when(_parse(self.last_run['at']))}"
         if self.expired(at):
             return f"expired {when(self.expires)} ({span(at - self.expires)} ago)"
         return f"expires {when(self.expires)} (in {span(self.expires - at)})"
@@ -122,6 +139,8 @@ class Record:
         at = at or now()
         if not self.active:
             return "cleared"
+        if self.torn_down:
+            return "torn down"
         if self.expired(at):
             return "expired"
         return f"in {span(self.expires - at)}"
@@ -134,21 +153,36 @@ class Record:
     def cleared_at(self, at: datetime | None = None) -> Record:
         return Record(self.after, self.teardown, self.applied, self.expires, at or now())
 
-    def with_run(self, result: str, message: str, at: datetime | None = None) -> Record:
-        """The record with the outcome of a teardown that did not finish."""
+    def with_run(self, result: str, message: str, at: datetime | None = None, log: str | None = None) -> Record:
+        """The record with the outcome of a teardown in AWS."""
         run = {"at": _iso(at or now()), "result": result, "message": message}
+        if log:
+            run["log"] = log
         return Record(self.after, self.teardown, self.applied, self.expires, self.cleared, run)
 
     def last_run_text(self) -> str | None:
+        """What the last teardown in AWS came to, and where its log is."""
         if not self.last_run:
             return None
         at = self.last_run.get("at")
         moment = when(_parse(at)) if at else "at an unknown time"
-        return f"the teardown at {moment} {self.last_run.get('result', 'failed')}: {self.last_run.get('message', '')}".rstrip(": ")
+        text = f"the teardown at {moment} {self.last_run.get('result', 'failed')}: {self.last_run.get('message', '')}".rstrip(": ")
+        if log := self.last_run.get("log"):
+            text += f" (log: {log})"
+        return text
 
 
 def teardown_note(name: str, teardown: str) -> str:
-    return (AWS_NOT_BUILT if teardown == "aws" else LOCAL).format(name=name)
+    return (AWS if teardown == "aws" else LOCAL).format(name=name)
+
+
+def teardown_finding(name: str, teardown: str) -> Finding:
+    """Who tears the environment down: fine for aws, a warning for local."""
+    return Finding("ok" if teardown == "aws" else "warn", teardown_note(name, teardown))
+
+
+def leftovers_note(name: str) -> str:
+    return LEFTOVERS.format(name=name)
 
 
 def review(
@@ -162,16 +196,25 @@ def review(
     name = env.name
     findings: list[Finding] = []
 
+    if record is not None and record.torn_down:
+        # The environment is gone, so the next up is a first deploy. The
+        # record stays only to say what the teardown left behind.
+        if setting is None or not applying:
+            findings.append(Finding("warn", f"{name} {record.describe(at)}; {leftovers_note(name)}"))
+        if setting is None:
+            return record, False, findings
+        record = None
+
     if record is None:
         if setting is None:
             return None, False, []
         if not applying:
             findings.append(Finding("ok", f"ttl: {setting.after} from the next up (teardown: {setting.teardown})"))
-            findings.append(Finding("warn", teardown_note(name, setting.teardown)))
+            findings.append(teardown_finding(name, setting.teardown))
             return None, False, findings
         new = Record.new(setting, at)
         findings.append(Finding("ok", f"ttl: {name} {new.describe(at)}, {setting.after} from now"))
-        findings.append(Finding("warn", teardown_note(name, setting.teardown)))
+        findings.append(teardown_finding(name, setting.teardown))
         return new, True, findings
 
     if not record.active:
@@ -213,5 +256,7 @@ def review(
         )
     else:
         findings.append(Finding("ok", f"ttl: {name} {record.describe(at)}"))
-        findings.append(Finding("warn", teardown_note(name, record.teardown)))
+        findings.append(teardown_finding(name, record.teardown))
+    if last := record.last_run_text():
+        findings.append(Finding("warn", last[0].upper() + last[1:]))
     return record, False, findings

@@ -1,8 +1,8 @@
 # Plan: environments that tear themselves down (TTL)
 
-Status: steps 1 and 2 of the [order of work](#order-of-work) are built (the
-TTL as data, with `local` teardown; snapshots and `ttl teardown`); steps 3
-and 4 are proposed. When it is built, the design below moves into
+Status: steps 1 to 3 of the [order of work](#order-of-work) are built: the
+TTL as data, snapshots and `ttl teardown`, and the AWS side. Step 4, the
+docs and the live test, is next; nothing has yet run in a real account. When it is built, the design below moves into
 [DESIGN.md](DESIGN.md) and the usage into the [README](../README.md), and
 this file goes.
 
@@ -77,8 +77,9 @@ To end an environment sooner, run `down`. There is no command to shorten a TTL.
 | `suse-demo ttl extend -e ENV DURATION` | Moves the expiry later by DURATION, and the schedule with it. |
 | `suse-demo ttl clear -e ENV` | Removes the expiry and deletes the schedule. |
 | `suse-demo ttl down [-e ENV] [--yes]` | Runs `down` for each expired environment in `envs/`, or for ENV if it has expired. For `local` teardown, or for anyone who wants to script it. |
-| `suse-demo ttl install` | Creates the shared AWS pieces below, or brings them up to date. Idempotent. |
-| `suse-demo ttl uninstall` | Removes them, after checking no schedule still needs them. |
+
+There is no `ttl install`: every AWS piece belongs to one environment, and
+`up` creates it (see below).
 
 `list`, `status` and the TUI show the expiry beside each environment, and an
 expired environment, or a failed teardown, stands out.
@@ -91,42 +92,56 @@ expired environment, or a failed teardown, stands out.
 flowchart LR
     Up["suse-demo up<br/>(on a laptop)"] -->|"snapshot, hashes"| S3[("state bucket<br/>env/_demo/ttl/")]
     Up -->|"one-off schedule"| Sched["EventBridge Scheduler"]
-    Sched -->|"at expiry: StartBuild<br/>with the hashes"| CB["CodeBuild<br/>suse-demo-ttl"]
+    Sched -->|"at expiry: StartBuild<br/>with the hashes"| CB["CodeBuild<br/>env-ttl"]
     CB -->|"fetch, check hashes"| S3
     CB -->|"tofu destroy"| AWS["the environment"]
     CB -->|"result, log"| S3
 ```
 
-**Shared, one set per account and region**, created by `ttl install`:
+**Every piece is the environment's own** (`ttl_aws.py`), named after it and
+tagged `demo:env`, so environments share nothing and `sweep` finds what is
+left:
 
 | Piece | Name | What for |
 |---|---|---|
-| Teardown role | `suse-demo-ttl-teardown` | What the build runs as. Its policy covers the destroy actions of the components scheduled so far (from `permissions.needed`), the state bucket's `<env>/` prefixes, and deleting the schedules. |
-| CodeBuild project | `suse-demo-ttl` | Runs the teardown. A standard Linux image, no VPC, the buildspec in the project itself (not in S3), logs to the state bucket. |
-| Scheduler role | `suse-demo-ttl-scheduler` | EventBridge Scheduler needs a role of its own to call `codebuild:StartBuild` on that one project. |
-| Schedule group | `suse-demo-ttl` | Holds the per-environment schedules, so they are easy to list and to find. |
+| Teardown role | `<env>-ttl-teardown` | What the build runs as. Its inline policy is what `permissions --policy` grants the environment, less the TTL's own actions, plus writing its log. |
+| Scheduler role | `<env>-ttl-scheduler` | EventBridge Scheduler needs a role of its own; this one may call `codebuild:StartBuild` on that one project. |
+| CodeBuild project | `<env>-ttl` | Runs the teardown. Amazon Linux 2023's standard image, no VPC, the buildspec in the project itself, logs to `<env>/_demo/ttl/logs/` in the state bucket, a 4-hour limit. |
+| Schedule | `<env>-ttl`, in the `default` group | One-off, at the expiry in UTC. Its input holds the snapshot's hashes. AWS deletes it once it has fired (`ActionAfterCompletion: DELETE`). Schedules cannot be tagged, so `sweep` looks it up by name. |
+| Snapshot | `<env>/_demo/ttl/snapshot/` | What the build runs, with `manifest.json` beside it. |
 
-They carry the tag `suse-demo:ttl-version` with the version of the
-buildspec and policy layout, so `validate` and `up` can tell an out-of-date
-install and `ttl install` can update it. Being shared, they are not tagged
-`demo:env`, and `sweep` leaves them alone.
+The plan began with one set of shared pieces per account, made by `ttl
+install`. Two things ruled that out. A shared teardown role needs one policy
+covering every environment, which each apply would rewrite, so two people
+applying TTLs at once could drop each other's permissions. And IAM caps a
+role's inline policies at 10,240 characters, while the example environment
+alone needs about 5,300, so a second full environment would not fit.
 
-**Per environment:**
+**`up` creates or updates them all on every run** while the TTL is pending,
+before any stage runs: the snapshot follows the components that `up`
+deploys, only files whose hash changed are sent, and a schedule that went
+missing comes back. Roles AWS has only just created are retried for a while,
+since CodeBuild and the Scheduler refuse them for a few seconds. `ttl extend`
+does the same with the deployed code; `ttl clear`, a full `down` and
+`migrate-state` delete it all.
 
-- A one-off schedule `<env>` in the group, which AWS deletes once it has fired
-  (`ActionAfterCompletion: DELETE`). Its input is the build's environment
-  variables: the environment's name, its state bucket and prefix, and the
-  sha256 of every file in the snapshot.
-- The snapshot, under `<env>/_demo/ttl/` in the state bucket.
-- Statements for its components in the teardown role's policy, added when its
-  TTL is applied. Statements for components no environment uses any more are
-  dropped by the next `ttl install` or apply.
+**If the caller may not create them**, `up` stops before deploying anything,
+and the message names both ways on: get the actions `suse-demo permissions`
+lists under "the TTL", or set `teardown: local`. It never falls back to local
+teardown by itself: an environment that looks protected must be.
 
-**If the shared pieces are missing or out of date**, `up` tries to install
-them. If the caller may not create IAM roles, `up` stops before deploying
-anything and names both ways on: an administrator runs `suse-demo ttl
-install` once, or the environment sets `teardown: local`. It never falls back
-to local teardown by itself: an environment that looks protected must be.
+### What a teardown in AWS leaves behind
+
+A build cannot delete the role it runs as, and it is simplest to leave the
+other pieces with it. So after a teardown in AWS has destroyed the
+environment, the two roles, the project and the files under
+`<env>/_demo/ttl/` remain. They cost nothing. The TTL record is kept, marked
+torn down, so that `ttl show`, `status`, `list` and `validate` say they are
+there and how to remove them:
+
+- `suse-demo down -e <env>` removes them all, and the record;
+- `suse-demo sweep -e <env> --delete` removes the roles and the project;
+- deploying the environment again reuses them, and its `ttl:` applies afresh.
 
 ### `teardown: local`
 
@@ -201,12 +216,11 @@ components, the snapshot and hashes are refreshed the same way.
    - waits for the run lock if a run holds it, for up to 30 minutes
      (`--lock-wait`), then gives up. It never force-releases a lock;
    - runs `down` for the whole environment, with no prompt;
-   - on success, removes the TTL record, as any full `down` does; when it
-     is refused, fails or gives up, writes that, with the reason, into the
-     record as `last_run`, which `ttl show`, `status` and the TUI report.
-     Where the log is comes with step 3.
-3. The schedule deleted itself when it fired. The shared pieces stay for the
-   next environment.
+   - writes the outcome into the TTL record as `last_run`, with the reason
+     and the log's location: on success the record is marked torn down (see
+     above); a refusal, a failure or giving up on the lock is shown by `ttl
+     show`, `status`, `validate` and the TUI.
+3. The schedule deleted itself when it fired. The rest stays until `down`.
 
 A failed teardown is not retried automatically: `ttl show`, `list` and the
 TUI show it, and the user runs `down` or `sweep`. Whether one retry is worth
@@ -229,34 +243,37 @@ The message says why, and that `teardown: local` works.
 
 ## Permissions and checks
 
-There are three principals, each checked with the simulation `validate`
-already uses (`aws.simulate`):
+There are two principals:
 
 | Who | Needs | Checked by |
 |---|---|---|
-| Whoever runs `ttl install` | Create and update the two roles and their policies, the CodeBuild project and the schedule group | `ttl install`, before it changes anything |
-| Whoever runs `up` with a TTL, `extend` or `clear` | `scheduler:CreateSchedule`, `UpdateSchedule` and `DeleteSchedule` in the group; `iam:PassRole` for the scheduler role; `iam:PutRolePolicy` on the teardown role (to add the components); S3 writes under `<env>/_demo/ttl/` | `validate` and `up`, beside today's checks |
-| The teardown role | The destroy actions of every scheduled environment's components, its state, and the schedule group | `ttl install` and each apply, against `permissions.needed` |
+| Whoever runs `up` with a TTL, `extend`, `clear` or `down` | On roles `<env>-*` (the components' rule): create, tag, update the trust policy, put, list and delete inline policies, delete, pass. On project `<env>-ttl`: get, create, update, delete. On schedule `default/<env>-ttl`: get, create, update, delete. S3 under `<env>/`, as today. | `validate` and `up`, with the simulation they already run (`aws.simulate`): `permissions.needed` adds them, as "the TTL", for an environment whose `ttl:` has `teardown: aws` |
+| The teardown role | What a policy written for the environment grants, and writing its log to the bucket | Nothing checks it: the tool writes it. `validate` reports a policy too long for IAM |
 
 `validate` reports, for an environment with a TTL: who tears it down; for
-`aws`, whether the shared pieces exist and are current, and whether the caller
-can schedule; and the refusals above.
+`aws`, the refusals above, whether the teardown role's policy fits, and
+whether the schedule is there and fires at the expiry (if not, `up` fixes
+it); and the last teardown's result.
 
-`permissions` lists the TTL actions under their own heading, so a policy
-written from it covers TTLs too.
+`permissions` lists the TTL actions under "the TTL", so a policy written from
+it covers TTLs too. `sweep`'s policy-only actions gain deleting the schedule
+and the project.
 
 ## Changes by area
 
 - **`model.py`, `schema.py`, `envfile.py`:** the `ttl` key, both forms; days
   in `parse_duration`; the backend rule. The env file schema and its docs.
-- **`ttl.py`:** apply, extend and clear; the expiry record
-  (`{expires, after, applied, cleared, teardown, last_run}`); snapshots
-  and their hashes; the AWS pieces (install, uninstall, schedules, the role
-  policy); and the build's `teardown` entry.
-- **`operations.py`:** `up` applies a TTL that has not been applied, after
-  `preflight` and before the first stage; `down` removes the record and
-  deletes the schedule; the `ttl` operations, shared by the CLI and the TUI.
-- **`sources.py`:** resolving components from a snapshot folder.
+- **`ttl.py`:** the expiry record
+  (`{expires, after, applied, cleared, teardown, last_run}`) and the apply
+  rules. **`snapshot.py`:** snapshots and their hashes. **`ttl_aws.py`:** the
+  AWS pieces, the buildspec and the schedule.
+- **`operations.py`:** `up` applies a TTL that has not been applied, and
+  schedules a pending `aws` one, before the first stage; `down` removes the
+  record and the AWS pieces; the `ttl` operations, shared by the CLI and the
+  TUI, and the build's `teardown` entry.
+- **`model.py`:** resolving components from a snapshot folder.
+- **`sweep.py`, `aws.py`:** deleting CodeBuild projects and schedules; finding
+  the schedule by name.
 - **`permissions.py`, `checks.py`:** the TTL actions and the findings above.
 - **`cli.py`:** the `ttl` group. The README's command list must name it
   (`test_docs.py` checks).
@@ -293,8 +310,11 @@ Each step can be merged and used on its own.
    with no AWS. *Built.* `validate` does not yet apply the refusals below
    to `teardown: aws`; the teardown itself does, and step 3 adds them to
    `validate`.
-3. **The AWS side.** `ttl install` and `uninstall`, schedules, the role
-   policy, the permission checks, and `up` installing when it can.
+3. **The AWS side.** Per environment rather than shared, with no `ttl
+   install` (see [`teardown: aws`](#teardown-aws)): the roles, project and
+   schedule, the snapshot upload, the permission checks, `validate`'s
+   findings, and `up`, `extend`, `clear`, `down`, `migrate-state` and `sweep`
+   acting on them. Tested against moto. *Built.*
 4. **Docs and the live test.** README, DESIGN.md, a decision record for
    running the teardown in CodeBuild, and the live test.
 
@@ -306,10 +326,12 @@ Each step can be merged and used on its own.
 - **A warning before expiry.** Nothing tells anyone an environment is about to
   go. `ttl show` and `list` say so when asked. An SNS notification, or a
   second schedule an hour before, could come later.
-- **Schedule names across state buckets.** Schedules are named after the
-  environment, and environment names are unique per state bucket, not per
-  account. Two buckets in one account with the same environment name would
-  collide; the schedule name may need a short hash of the bucket.
-- **Build time limit.** The project's timeout must cover the slowest
-  teardown (EKS and Harvester take longest); a measured teardown of the full
-  example environment would set it.
+- **Names across state buckets.** The pieces are named after the
+  environment, as the components' IAM roles already are, so two environments
+  of one name in one account collide however their state is kept. That is
+  the tool's existing rule, not a new one.
+- **Build time limit.** Set to 4 hours. A measured teardown of the full
+  example environment, in the live test, would confirm it.
+- **The build's Python.** The project asks the image for this machine's
+  Python (3.11 to 3.13; the nearest otherwise), and pip installs the pinned
+  dependencies' Linux wheels. The live test is the first real proof.

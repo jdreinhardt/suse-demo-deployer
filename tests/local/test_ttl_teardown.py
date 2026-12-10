@@ -60,6 +60,7 @@ def test_an_expired_environment_is_torn_down_from_its_snapshot(project, deployed
     folder, manifest = deployed
     expire_now(project)
     (paths.config_dir() / "trust.json").unlink()  # the hashes approve the code, not this machine's trust
+    project.ws.key.unlink()  # and a build in AWS has no SSH key
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     out = project.demo("ttl", "teardown", "--snapshot", str(folder), "--manifest", f"@{tmp_path / 'manifest.json'}").output
     assert "Teardown: destroyed." in out

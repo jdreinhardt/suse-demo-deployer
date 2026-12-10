@@ -30,7 +30,7 @@ def env(workspace):
 @pytest.fixture
 def built(env, tmp_path):
     folder = tmp_path / "snap"
-    return folder, snapshot.build(env, folder, AT)
+    return folder, snapshot.build(env, folder)
 
 
 def wheel_name() -> str:
@@ -48,13 +48,13 @@ def test_a_snapshot_holds_what_a_teardown_runs(env, built):
 
 def test_an_unchanged_environment_gives_the_same_hashes(env, built, tmp_path):
     _, first = built
-    assert snapshot.build(env, tmp_path / "again", AT) == first
+    assert snapshot.build(env, tmp_path / "again") == first
 
 
 def test_a_snapshot_is_written_to_a_fresh_folder(env, built):
     folder, _ = built
     with pytest.raises(snapshot.SnapshotError, match="is not empty"):
-        snapshot.build(env, folder, AT)
+        snapshot.build(env, folder)
 
 
 def test_a_component_unpacks_to_the_content_it_was_deployed_with(env, built):

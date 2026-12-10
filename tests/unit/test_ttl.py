@@ -162,6 +162,39 @@ def test_once_the_file_drops_ttl_a_cleared_record_goes():
     assert ttl.review(env(None), cleared, AT, applying=False) == (cleared, False, [])
 
 
-def test_aws_teardown_says_it_is_not_built_yet():
-    findings = ttl.review(env(TtlSetting("8h", 28800, "aws")), None, AT)[2]
-    assert "teardown in AWS is not available yet" in messages(findings)
+def test_aws_teardown_is_fine_and_local_teardown_is_a_warning():
+    aws = ttl.review(env(TtlSetting("8h", 28800, "aws")), None, AT)[2]
+    assert ("ok", "a build in AWS tears t1 down when it expires") in [(f.level, f.message) for f in aws]
+    local = ttl.review(env(), None, AT)[2]
+    assert any(f.level == "warn" and "nothing tears t1 down by itself" in f.message for f in local)
+
+
+def torn_down() -> ttl.Record:
+    return ttl.Record("8h", "aws", AT, AT + timedelta(hours=8)).with_run(
+        "destroyed", "", AT + timedelta(hours=8, minutes=3), log="s3://my-demos-tf-states/t1/_demo/ttl/logs/abc.gz"
+    )
+
+
+def test_a_teardown_in_aws_leaves_a_record_that_says_what_is_left():
+    gone = torn_down()
+    assert gone.torn_down and not gone.pending and not gone.expired(AT + timedelta(days=1))
+    assert gone.short() == "torn down" and gone.describe().startswith("was torn down in AWS ")
+    assert ttl.Record.from_dict(gone.to_dict()) == gone
+
+    kept, changed, findings = ttl.review(env(None), gone, AT + timedelta(days=1))
+    assert kept is gone and not changed
+    assert "'suse-demo down -e t1' removes them" in messages(findings)
+
+
+def test_the_next_up_after_a_teardown_in_aws_applies_the_ttl_afresh():
+    later = AT + timedelta(days=1)
+    new, changed, findings = ttl.review(env(TtlSetting("8h", 28800, "aws")), torn_down(), later)
+    assert changed and new.pending and new.expires == later + timedelta(hours=8) and new.last_run is None
+    assert "removes them" not in messages(findings)  # the next up reuses them
+
+
+def test_a_failed_teardown_shows_with_its_log():
+    failed = record().with_run("gave up", "the environment stayed locked", AT, log="s3://b/t1/_demo/ttl/logs/x.gz")
+    assert failed.pending
+    text = messages(ttl.review(env(), failed, AT)[2])
+    assert "The teardown at " in text and "gave up: the environment stayed locked (log: s3://b/t1/_demo/ttl/logs/x.gz)" in text

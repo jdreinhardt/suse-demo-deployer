@@ -37,7 +37,6 @@ import shutil
 import sys
 import tarfile
 import zipfile
-from datetime import UTC, datetime
 from importlib import metadata
 from pathlib import Path, PurePosixPath
 
@@ -184,10 +183,12 @@ def component_archive(folder: Path) -> bytes:
     return buffer.getvalue()
 
 
-def build(env: Environment, dest: Path, at: datetime | None = None) -> dict[str, str]:
+def build(env: Environment, dest: Path) -> dict[str, str]:
     """Writes env's snapshot into dest, which must be empty or new. env must be
     loaded for teardown, so its components are the code that deployed. Returns
-    the manifest: each file's path in the snapshot and its sha256."""
+    the manifest: each file's path in the snapshot and its sha256. It holds no
+    time, so an unchanged environment gives the same hashes, and an up that
+    changes nothing sends nothing."""
     if dest.exists() and any(dest.iterdir()):
         raise SnapshotError(f"{dest} is not empty; a snapshot is written to a fresh folder")
     dest.mkdir(parents=True, exist_ok=True)
@@ -212,7 +213,6 @@ def build(env: Environment, dest: Path, at: datetime | None = None) -> dict[str,
         "tool": written[0].name,
         "version": __version__,
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
-        "created": (at or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "components": contents,
     }
     (dest / INFO).write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")

@@ -79,13 +79,44 @@ expiry from then. `suse-demo ttl extend -e <name> 4h` moves the expiry later,
 every environment's. A full `down` forgets the expiry, so the next deploy sets
 a new one.
 
-`suse-demo ttl down` destroys every environment in `envs/` that has expired,
-asking first unless given `-y`. Nothing runs it for you yet: run it yourself,
-or from a scheduler of your own. A teardown that runs in AWS by itself at
-expiry, for environments with S3 state, is planned: see
-[docs/ttl-plan.md](docs/ttl-plan.md). Until it is built, an environment
-whose `ttl:` asks for it (`teardown: aws`, the default with S3 state) is
-treated like `teardown: local`, and `up` and `validate` say so.
+Who tears an expired environment down depends on where its state is:
+
+```yaml
+ttl:
+  after: 2d
+  teardown: aws              # the default with S3 state; local with local state
+```
+
+- **`teardown: aws`.** At expiry a build in your AWS account runs `down` by
+  itself, so nobody needs to be at a laptop. `up` sets this up for the
+  environment alone: two IAM roles (`<env>-ttl-teardown` and
+  `<env>-ttl-scheduler`), a CodeBuild project (`<env>-ttl`) and a one-off
+  EventBridge schedule (`<env>-ttl`) at the expiry, plus a snapshot of the
+  tool and the environment's components under `<env>/_demo/ttl/` in the state
+  bucket. The build runs only that snapshot, checked against hashes kept in
+  the schedule, so code changed after the last `up` never runs. `ttl extend`
+  moves the schedule; `ttl clear` and `down` delete it all.
+
+  **A teardown in AWS leaves some of this behind.** The build cannot delete
+  the role it runs as, so after it has destroyed the environment the two
+  roles, the CodeBuild project and the files under `<env>/_demo/ttl/` remain.
+  They cost nothing, and `ttl show`, `status` and `list` say they are there.
+  Run `suse-demo down -e <name>` to remove them all; `suse-demo sweep -e
+  <name> --delete` removes the roles and the project. Deploying the
+  environment again reuses them.
+
+  It needs the IAM rights to create those roles (named `<env>-*`, like the
+  components' own), and CodeBuild and Scheduler rights on that project and
+  schedule. `suse-demo permissions -e <name>` lists them under "the TTL",
+  and `validate` and `up` check them. Without them `up` stops before
+  deploying anything and says so: it never falls back to local teardown by
+  itself. An environment whose teardown needs secrets or runs a playbook
+  cannot be torn down this way, and `validate` says to use `teardown: local`.
+  The build's log goes to `<env>/_demo/ttl/logs/` in the bucket, and a
+  teardown that fails is shown by `ttl show` with the log's location.
+- **`teardown: local`.** Nothing is created in AWS. `suse-demo ttl down`
+  destroys every environment in `envs/` that has expired, asking first unless
+  given `-y`. Run it yourself, or from a scheduler of your own.
 
 ## Prerequisites
 

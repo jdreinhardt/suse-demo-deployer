@@ -354,6 +354,17 @@ class Sweeper:
 
             self._attempt(r, delete)
 
+    def schedules(self, items: list[Resource]) -> None:
+        scheduler = self.session.client("scheduler")
+        for r in items:
+            group, _, name = r.id.rpartition("/")
+            self._attempt(r, lambda group=group, name=name: scheduler.delete_schedule(Name=name, GroupName=group or "default"))
+
+    def projects(self, items: list[Resource]) -> None:
+        codebuild = self.session.client("codebuild")
+        for r in items:
+            self._attempt(r, lambda r=r: codebuild.delete_project(name=r.id))
+
     def _attempt_skippable(self, resource: Resource, action: Callable[[], None]) -> bool:
         try:
             return self._attempt(resource, action)
@@ -386,6 +397,9 @@ class Sweeper:
             ("prefix lists", lambda: self.prefix_lists(by("ec2", "prefix-list"))),
             ("VPCs", lambda: self.vpcs(by("ec2", "vpc"))),
             ("hosted zones", lambda: self.hosted_zones(by("route53", "hostedzone"))),
+            # A TTL's teardown (ttl_aws.py): the schedule first, so it cannot start a build meanwhile.
+            ("schedules", lambda: self.schedules(by("scheduler", "schedule"))),
+            ("CodeBuild projects", lambda: self.projects(by("codebuild", "project"))),
             ("instance profiles", lambda: self.instance_profiles(by("iam", "instance-profile"))),
             ("IAM roles", lambda: self.roles(by("iam", "role"))),
         ]
@@ -418,6 +432,8 @@ SUPPORTED = (
         ("route53", "hostedzone"),
         ("iam", "instance-profile"),
         ("iam", "role"),
+        ("scheduler", "schedule"),
+        ("codebuild", "project"),
         # Add-ons and access entries go with their cluster.
         ("eks", "cluster"),
         ("eks", "nodegroup"),
