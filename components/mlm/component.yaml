@@ -44,6 +44,10 @@ inputs:
   products:
     type: list
     suggestions: products.yaml
+    suggestion_extras:
+      size_gb:
+        label: "~{value} GB"
+        total: "Ticked: about {value} GB to sync (sizes are rough; leave room for updates)."
     default:
       - { name: SUSE Linux Micro 6.1 x86_64, arch: x86_64 }
       - { name: Ubuntu 24.04, arch: amd64-deb }

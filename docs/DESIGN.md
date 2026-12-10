@@ -1063,6 +1063,11 @@ the wizard. Textual is imported only by those three commands.
   such as the clusters AppCo can target). Defaults that lived only in a
   Terraform module (Rancher's clusters, EKS's name in Rancher, MLM's products
   and data disk) moved into component.yaml so the wizard can show them.
+  A fifth, `suggestion_extras`, came later: the pick list had shown and
+  totalled MLM's `size_gb` by name, so the tool knew one component's data.
+  Now the component says how each extra in its suggestions file is labelled
+  and totalled, and the tool knows only `note` and `requires`, which mean
+  the same for any list.
 - **Without AWS, the plan still shows.** The environment screen falls back to
   the file and `.build/<env>/status.json` when the state backend cannot be
   reached, and `suse-demo list` does the same, marking such progress "(cached)".

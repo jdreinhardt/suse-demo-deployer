@@ -134,3 +134,37 @@ def test_a_default_written_out_stays_when_editing(catalog):
     values = forms.values_from_entry(fields, written)
     assert forms.entry_from_values(fields, values) == {}  # a new file leaves defaults out
     assert forms.entry_from_values(fields, values, written=written) == written  # an edit keeps what was there
+
+
+def test_suggestion_extras_are_labelled_and_totalled_as_declared(tmp_path):
+    (tmp_path / "s.yaml").write_text(
+        yaml.safe_dump(
+            [
+                {"name": "a", "size_gb": 10, "cost": 1.25, "note": "first", "requires": ["b"], "tier": "gold"},
+                {"name": "b", "size_gb": 2.5, "cost": 0.5},
+                {"name": "c"},
+            ]
+        )
+    )
+    inputs = {
+        "picks": {
+            "type": "list",
+            "suggestions": "s.yaml",
+            "suggestion_extras": {
+                "size_gb": {"label": "~{value} GB", "total": "about {value} GB"},
+                "cost": {"label": "", "total": "${value}/h"},
+                "missing": {"total": "never {value}"},
+            },
+            "items": {"type": "object", "properties": {"name": {"type": "string"}}},
+        }
+    }
+    [f] = forms.fields_for(inputs, folder=tmp_path)
+    a, b, c = f.suggestions
+    # Declared labels follow their text, a blank one hides; anything undeclared is "key value"; note and requires are not extras.
+    assert forms.extra_labels(f, a) == [("~10 GB", True), ("tier gold", False)]
+    assert forms.extra_labels(f, c) == []
+    # A total per declared key some suggestion has a number for, over what is ticked.
+    assert forms.extra_totals(f, f.suggestions, [a, b]) == ["about 12.5 GB", "$1.75/h"]
+    assert forms.extra_totals(f, f.suggestions, []) == ["about 0 GB", "$0/h"]
+    assert forms.extra_totals(f, [c], [c]) == []
+    assert forms.suggestion_value(f.item, a) == {"name": "a"}  # extras stay out of the file

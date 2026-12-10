@@ -124,7 +124,8 @@ their defaults, and the wizard (`suse-demo new`, `suse-demo edit`) is generated 
 | `min`, `max` | Bounds on a number, or on a list's length |
 | `images` | For an `image`: the catalog keys it accepts. The wizard offers only these, by their catalog names, and `validate` rejects others |
 | `only_with` | Components the input is for. The wizard asks for it only when one of them is in the environment (networking's `harvester_availability_zone` is `only_with: [harvester]`) |
-| `suggestions` | A YAML file in the component's folder listing well-known values, which the wizard offers as a pick list. For a list of objects, an entry may carry more than the input's keys: `size_gb` is totalled for what is ticked, `note` is shown beside it, `requires` names other entries ticked with it. Only the input's keys are written. See `components/mlm/products.yaml` |
+| `suggestions` | A YAML file in the component's folder listing well-known values, which the wizard offers as a pick list. For a list of objects, an entry may carry more than the input's keys: `note` is shown beside it, `requires` names other entries ticked with it, and any other key is an extra (see `suggestion_extras`). Only the input's keys are written. See `components/mlm/products.yaml` |
+| `suggestion_extras` | For a list with `suggestions`: how the wizard shows each extra its entries carry, keyed by the extra's name. `label` is shown beside each entry that has it, with `{value}` replaced (blank hides it); `total` is shown under the list, with `{value}` replaced by the sum over what is ticked. An extra not named here is shown as `key value`. MLM's `products` declares `size_gb` this way |
 | `suggest_from` | `<component>.<input>` references whose names the wizard offers: a map's keys, a list's items, or a string, as the wizard holds them or by default. appco's `clusters` offers `rancher.clusters` and `eks.rancher_name` |
 
 An input with neither `default` nor `optional` must be set in every
@@ -132,8 +133,8 @@ environment that uses the component. Give a `default` where there is one,
 rather than leaving it to the Terraform module: the wizard shows it, and can
 offer it (as `suggest_from` does with Rancher's default clusters).
 
-`images`, `only_with`, `suggestions` and `suggest_from` are for the wizard;
-only `images` changes what `validate` accepts.
+`images`, `only_with`, `suggestions`, `suggestion_extras` and `suggest_from`
+are for the wizard; only `images` changes what `validate` accepts.
 
 `image` is a key in the image catalog
 ([catalog/README.md](../catalog/README.md)), with an optional architecture and

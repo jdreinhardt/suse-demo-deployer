@@ -92,6 +92,24 @@
           "type": "string",
           "description": "A YAML file in the component's folder listing well-known values, which the wizard offers as a pick list"
         },
+        "suggestion_extras": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Shown beside each entry that has the key, {value} replaced; blank hides it"
+              },
+              "total": {
+                "type": "string",
+                "description": "Shown under the list, {value} replaced by the sum over the ticked entries"
+              }
+            }
+          },
+          "description": "For a list with suggestions: how the wizard shows a key its entries carry beyond the input's own"
+        },
         "suggest_from": {
           "type": "array",
           "items": {

@@ -5,7 +5,8 @@
 # shows it. The rest is for the pick list only:
 #   size_gb   roughly what syncing it takes on the repository volume, from a
 #             sync on MLM 5.1 (2026-09), with channels a product shares with
-#             another counted once. Leave room for updates.
+#             another counted once. Leave room for updates. Shown and
+#             totalled as suggestion_extras in component.yaml says.
 #   note      shown beside it
 #   requires  other products here (by name) that it needs; ticked with it
 # Client tools come in as recommended extensions (mlm_include_recommended), so

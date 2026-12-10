@@ -39,6 +39,7 @@ class Field:
     names: dict[str, str] = field(default_factory=dict)  # image name -> what the catalog calls it
     only_with: list[str] = field(default_factory=list)  # asked for only when one of these components is chosen
     suggestions: list = field(default_factory=list)  # well-known values, from the component's suggestions file
+    extras: dict[str, dict] = field(default_factory=dict)  # suggestion_extras: key -> its label and total texts
     suggest_from: list[str] = field(default_factory=list)  # <component>.<input> whose names are offered
     offered: list | None = None  # what suggest_from comes to in this environment; the wizard sets it
     minimum: int | float | None = None
@@ -137,6 +138,7 @@ def _field(name: str, spec: dict, path: tuple[str, ...], catalog: dict, folder: 
         only_with=list(spec.get("only_with") or []),
         suggest_from=list(spec.get("suggest_from") or []),
         suggestions=_suggestions(folder, spec.get("suggestions")),
+        extras=dict(spec.get("suggestion_extras") or {}),
     )
     if kind == "enum":
         made.choices = list(spec.get("values") or [])
@@ -172,6 +174,57 @@ def suggestion_value(item: Field | None, suggestion: Any) -> Any:
         keys = {c.key for c in item.children}
         return {k: v for k, v in suggestion.items() if k in keys}
     return suggestion
+
+
+def extras_of(item: Field | None, suggestion: Any) -> dict:
+    """What a suggestion carries beyond the input's own keys, leaving out note
+    and requires, which mean the same for every component."""
+    if item is None or item.kind != "object" or not isinstance(suggestion, dict):
+        return {}
+    own = {c.key for c in item.children} | schema.SUGGESTION_KEYS
+    return {k: v for k, v in suggestion.items() if k not in own}
+
+
+def extra_labels(f: Field, suggestion: Any) -> list[tuple[str, bool]]:
+    """Each extra a suggestion carries, as the pick list shows it beside the
+    entry, and whether the component declared how. A declared label has
+    {value} replaced, and a blank one hides the extra; any other extra is
+    shown as "key value"."""
+    shown = []
+    for key, value in extras_of(f.item, suggestion).items():
+        label = (f.extras.get(key) or {}).get("label")
+        if label is None:
+            shown.append((f"{key} {_plain(value)}", False))
+        elif label:
+            shown.append((label.replace("{value}", _plain(value)), True))
+    return shown
+
+
+def extra_totals(f: Field, offered: list, ticked: list) -> list[str]:
+    """A line per declared total: its text with {value} replaced by the sum
+    over the ticked suggestions. Left out when no suggestion offered has a
+    number for it."""
+    lines = []
+    for key, how in f.extras.items():
+        if not how.get("total") or not any(_number(extras_of(f.item, s).get(key)) is not None for s in offered):
+            continue
+        total = sum(n for s in ticked if (n := _number(extras_of(f.item, s).get(key))) is not None)
+        lines.append(how["total"].replace("{value}", _plain(total)))
+    return lines
+
+
+def _number(value: Any) -> int | float | None:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _plain(value: Any) -> str:
+    """A value as words: a list's items joined, a float to two places."""
+    if isinstance(value, list):
+        return ", ".join(_plain(v) for v in value)
+    if isinstance(value, float):
+        value = round(value, 2)
+        return str(int(value)) if value.is_integer() else str(value)
+    return str(value)
 
 
 def suggest_sources(inputs: dict) -> set[str]:

@@ -131,6 +131,25 @@ def test_an_image_input_can_name_the_images_it_takes():
         schema.field_schema({"type": "string", "images": ["sles-16.0"]}, "where")
 
 
+def test_suggestion_extras_are_for_a_list_with_suggestions():
+    item = {"type": "object", "properties": {"name": {"type": "string"}}}
+    good = {
+        "type": "list",
+        "items": item,
+        "suggestions": "s.yaml",
+        "suggestion_extras": {"size_gb": {"label": "~{value} GB", "total": "{value} GB"}},
+    }
+    assert schema.field_schema(good, "where")["type"] == "array"
+    with pytest.raises(ValueError, match="for a list input with suggestions"):
+        schema.field_schema({k: v for k, v in good.items() if k != "suggestions"}, "where")
+    with pytest.raises(ValueError, match="for a list input with suggestions"):
+        schema.field_schema({"type": "string", "suggestions": "s.yaml", "suggestion_extras": {}}, "where")
+    with pytest.raises(ValueError, match="its label and total texts"):
+        schema.field_schema({**good, "suggestion_extras": {"size_gb": {"unit": "GB"}}}, "where")
+    with pytest.raises(ValueError, match=r"\['name', 'note'\] are not extras"):
+        schema.field_schema({**good, "suggestion_extras": {"name": {}, "note": {}}}, "where")
+
+
 @pytest.mark.parametrize("image", ["sles-16.0", "sles-16.0:arm64", "sles-16.0:x86_64@ami-0123456789abcdef0", "sles-16.0@ami-01234567"])
 def test_image_forms_accepted(image):
     spec = schema.component_entry_schema({"a": {"type": "image"}}, "c")
@@ -245,6 +264,6 @@ def test_a_misspelt_type_is_not_also_taken_for_an_enum(minimal):
     minimal["inputs"] = {"x": {"type": "list", "items": {"tpye": "int"}}}
     assert _problems(minimal, schema.COMPONENT_SCHEMA) == [
         "where.inputs.x.items: Additional properties are not allowed ('tpye' was unexpected) "
-        "(allowed: default, description, images, items, max, min, only_with, optional, properties, suggest_from, suggestions, type, values)",
+        "(allowed: default, description, images, items, max, min, only_with, optional, properties, suggest_from, suggestion_extras, suggestions, type, values)",
         "where.inputs.x.items: 'type' is a required property",
     ]

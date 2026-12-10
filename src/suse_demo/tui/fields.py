@@ -188,9 +188,11 @@ class KeyValues(Vertical):
 
 class PickList(Vertical):
     """A list input with values to pick from: those its suggestions file
-    lists (MLM's products, with what each takes to sync) and the names its
-    suggest_from finds (the clusters other components define). Anything else
-    the file holds, or that is added here, is listed too, ticked."""
+    lists and the names its suggest_from finds (the clusters other components
+    define). Anything else the file holds, or that is added here, is listed
+    too, ticked. A suggestion's extras are shown beside it and totalled as
+    the input's suggestion_extras says (MLM's products, with what each takes
+    to sync); its note is shown, and what it requires is ticked with it."""
 
     def __init__(self, f: forms.Field, value: Any, **kwargs):
         super().__init__(**kwargs)
@@ -217,8 +219,8 @@ class PickList(Vertical):
         else:
             text = Text(str(value))
         if isinstance(detail, dict):
-            if detail.get("size_gb"):
-                text.append(f"  ~{detail['size_gb']} GB", "cyan")
+            for shown, declared in forms.extra_labels(self.field, detail):
+                text.append(f"  {shown}", "cyan" if declared else "dim")
             if detail.get("note"):
                 text.append(f"  {detail['note']}", "dim")
         elif detail is None and i >= len(self.field.picks):
@@ -244,11 +246,9 @@ class PickList(Vertical):
         return sorted(self.query_one(".pick-list", SelectionList).selected)
 
     def _total(self) -> None:
-        sizes = [d.get("size_gb") for i, d in enumerate(self.details) if isinstance(d, dict) and d.get("size_gb")]
-        if not sizes:
-            return
-        total = sum(d["size_gb"] for i, d in enumerate(self.details) if i in self._selected() and isinstance(d, dict) and d.get("size_gb"))
-        self.query_one(".pick-total", Static).update(f"Ticked: about {total} GB to sync (sizes are rough; leave room for updates).")
+        selected = set(self._selected())
+        lines = forms.extra_totals(self.field, self.details, [d for i, d in enumerate(self.details) if i in selected])
+        self.query_one(".pick-total", Static).update(Text("\n".join(lines)))  # Text: a component's words are not markup
 
     def on_selection_list_selected_changed(self, event) -> None:
         event.stop()

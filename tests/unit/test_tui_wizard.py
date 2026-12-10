@@ -418,6 +418,7 @@ async def test_products_are_picked_from_a_list_with_their_sizes(workspace):
         assert "SUSE Linux Enterprise Server 15 SP7 x86_64" in names
         assert sorted(products.choices[i]["name"] for i in listed.selected) == sorted(names[:4])  # the default
         assert "about 309 GB" in str(products.query_one(".pick-total").render())
+        assert "~43 GB" in str(products._label(names.index("SUSE Linux Enterprise Server 16.0 x86_64")))  # as mlm declares it
         listed.deselect(names.index("Amazon Linux 2023 x86_64"))
         await pilot.pause()
         assert "about 144 GB" in str(products.query_one(".pick-total").render())

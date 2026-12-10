@@ -35,8 +35,12 @@ FIELD_KEYS = {
     "images",
     "only_with",
     "suggestions",
+    "suggestion_extras",
     "suggest_from",
 }
+# Keys a suggestions file entry may carry that mean something to the wizard
+# whatever the component: a note shown beside it, and the entries it needs.
+SUGGESTION_KEYS = {"note", "requires"}
 TYPES = {"string", "int", "number", "bool", "list", "map", "object", "enum", "image"}
 
 
@@ -95,6 +99,8 @@ def field_schema(spec: dict, where: str) -> dict:
             raise ValueError(f"{where}: only_with must be a list of component names")
     if "suggestions" in spec and (not isinstance(spec["suggestions"], str) or kind not in ("list", "map", "string")):
         raise ValueError(f"{where}: suggestions is a file in the component's folder, for a list, map or string")
+    if "suggestion_extras" in spec:
+        _check_extras(spec, kind, where)
     if "suggest_from" in spec:
         refs_ = spec["suggest_from"]
         if not isinstance(refs_, list) or not all(
@@ -113,6 +119,25 @@ def field_schema(spec: dict, where: str) -> dict:
         # Optional with no default: may be absent, or explicitly null.
         schema = {"anyOf": [schema, {"type": "null"}], **({"description": spec["description"]} if "description" in spec else {})}
     return schema
+
+
+def _check_extras(spec: dict, kind: str, where: str) -> None:
+    """suggestion_extras: for a list with suggestions, each key a text label
+    and total, and none of them a key with a meaning of its own."""
+    extras = spec["suggestion_extras"]
+    if kind != "list" or "suggestions" not in spec:
+        raise ValueError(f"{where}: suggestion_extras is for a list input with suggestions")
+    if not isinstance(extras, dict) or not all(
+        isinstance(key, str) and isinstance(how, dict) and set(how) <= {"label", "total"} and all(isinstance(t, str) for t in how.values())
+        for key, how in extras.items()
+    ):
+        raise ValueError(f"{where}: suggestion_extras maps a key in the suggestions file to its label and total texts")
+    own = set(((spec.get("items") or {}).get("properties")) or {})
+    clash = sorted(set(extras) & (own | SUGGESTION_KEYS))
+    if clash:
+        raise ValueError(
+            f"{where}: suggestion_extras {clash} are not extras: the input's own keys go in the file, and note and requires have a meaning of their own"
+        )
 
 
 def object_schema(fields: dict, where: str) -> dict:
@@ -275,6 +300,21 @@ _INPUT = {
         "suggestions": {
             "type": "string",
             "description": "A YAML file in the component's folder listing well-known values, which the wizard offers as a pick list",
+        },
+        "suggestion_extras": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "label": {
+                        "type": "string",
+                        "description": "Shown beside each entry that has the key, {value} replaced; blank hides it",
+                    },
+                    "total": {"type": "string", "description": "Shown under the list, {value} replaced by the sum over the ticked entries"},
+                },
+            },
+            "description": "For a list with suggestions: how the wizard shows a key its entries carry beyond the input's own",
         },
         "suggest_from": {
             "type": "array",
