@@ -13,6 +13,16 @@ import yaml
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "bump_collections.py"
 
 
+def load(monkeypatch):
+    """The script as a module. It is registered in sys.modules while it runs:
+    on Python 3.11, @dataclass looks its module up there and fails without."""
+    spec = importlib.util.spec_from_file_location("bump_collections", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
 def tarball(changelog: dict | None) -> bytes:
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as tf:
@@ -28,9 +38,7 @@ def tarball(changelog: dict | None) -> bytes:
 def bump(tmp_path, monkeypatch):
     """The script on a copy of requirements.yml and pyproject.toml, with one
     playbook using ansible.posix.firewalld, and Galaxy served from galaxy."""
-    spec = importlib.util.spec_from_file_location("bump_collections", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load(monkeypatch)
     requirements = tmp_path / "requirements.yml"
     requirements.write_text(
         "# kept\ncollections:\n  - name: ansible.posix\n    version: 1.6.2  \n  - name: community.general\n    version: 14.1.0\n"
@@ -87,9 +95,7 @@ def run(bump, monkeypatch, *args):
 
 
 def test_the_bundled_requirements_are_read(monkeypatch):
-    spec = importlib.util.spec_from_file_location("bump_collections", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load(monkeypatch)
     assert set(module.read_pins()) == {"ansible.posix", "community.general"}
     assert module.ansible_core_floor() is not None
 

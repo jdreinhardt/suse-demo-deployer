@@ -31,6 +31,9 @@ def pytest_collection_modifyitems(items):
 def tools():
     missing = [name for name in ("tofu", "git") if not shutil.which(name)]
     if missing:
+        # In CI a skipped tier would pass unseen, so a missing tool fails it.
+        if os.environ.get("CI"):
+            pytest.fail(f"CI is set and {', '.join(missing)} is not on PATH; the local tier must run")
         pytest.skip(f"needs {', '.join(missing)} on PATH")
 
 

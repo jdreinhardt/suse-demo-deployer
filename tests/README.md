@@ -9,6 +9,13 @@ uv pip install --group dev        # pytest, pytest-asyncio, pytest-cov, moto and
 .venv/bin/ruff format src scripts tests hatch_build.py
 ```
 
+CI (`.github/workflows/ci.yml`) runs on every push to `main` and every pull
+request: ruff, then every tier but live on the oldest and newest Python
+`pyproject.toml` allows, with the OpenTofu version `tofu.py` pins. It also
+builds the wheel, checks with `scripts/check_wheel.py` that it bundles exactly
+the files git tracks, and validates each bundled component from a fresh
+install. The live tier never runs in CI.
+
 | Folder | Tier | Needs |
 |---|---|---|
 | `unit/` | pure functions on fixture data | nothing |
@@ -32,7 +39,8 @@ script, a playbook on localhost and an http check). `local/conftest.py`
 fakes STS `GetCallerIdentity` and fails any test that opens another boto3
 client; `project.demo(...)` returns the exit code and output the way
 `main()` reports errors, and `project.runs()` lists what the toy scripts
-recorded. It skips itself without `tofu` or `git`.
+recorded. It skips itself without `tofu` or `git`, unless `CI` is set: then
+it fails, so a CI run cannot pass with the tier silently skipped.
 
 The TUI is tested headless with Textual's Pilot (`app.run_test()`; the
 tests are `async`, run by pytest-asyncio). The wizard and home screen are in

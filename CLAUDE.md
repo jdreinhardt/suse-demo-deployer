@@ -38,11 +38,12 @@ uv venv && uv pip install -e . --group dev
 .venv/bin/pytest                      # every tier but live; about 3 minutes
 .venv/bin/ruff check src tests scripts
 .venv/bin/ruff format src tests scripts hatch_build.py   # --check to only look
-uv build --wheel                      # then check what went in (below)
+uv build --wheel && python3 scripts/check_wheel.py dist/*.whl
 ```
 
 The local tier needs `tofu`, `ansible-playbook` and `git` on PATH, and skips
-itself without them. Run the full suite in the background. Never run the live
+itself without them (CI fails instead). `.github/workflows/ci.yml` runs all of
+the above on every push to `main` and every pull request. Run the full suite in the background. Never run the live
 tier (`-m live` with `SUSE_DEMO_LIVE=1`) unless asked: it deploys for real.
 
 If schema code changes, regenerate the published schema (a unit test fails
@@ -63,7 +64,8 @@ README lists every command, so docs changes are tested too.
 - `hatch_build.py` packs `components/`, `catalog/`, `ansible.cfg` and
   `requirements.yml` into the wheel from the files git lists, untracked but
   not ignored ones included. A stray file under `components/` ships, so check
-  `git status` before building.
+  `git status` before building; `scripts/check_wheel.py` reports any file in
+  the wheel that git does not track.
 - A stage's resume hash covers its code, so editing a bundled component makes
   existing environments re-run that stage, and those downstream of it, on the
   next `up`. Keep component edits idempotent.
