@@ -97,3 +97,38 @@ def test_completion_offers_environments_components_stages_and_logs(deployed):
     assert complete("logs", "-e", "t1", "") == ["app.only", "tool"]
     assert complete("ttl", "show", "-e", "t") == ["t1", "t2"]
     assert complete("up", "-e", "nowhere", "") == []  # an unreadable file offers nothing, quietly
+
+
+def complete_types(*words: str) -> list[str]:
+    environ = {"_SUSE_DEMO_COMPLETE": "bash_complete", "COMP_WORDS": " ".join(["suse-demo", *words]), "COMP_CWORD": str(len(words))}
+    return [line for line in CliRunner().invoke(cli.cli, [], prog_name="suse-demo", env=environ).output.splitlines() if line]
+
+
+def test_without_envs_the_environment_completes_as_a_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert complete_types("up", "-e", "de") == ["file,de"]
+
+
+def test_the_bash_script_loads_in_the_bash_macos_ships():
+    """bash 3.2 has no compopt and no complete -o nosort, which click's own
+    script uses; a script with either fails to load there."""
+    result = CliRunner().invoke(cli.cli, [], prog_name="suse-demo", env={"_SUSE_DEMO_COMPLETE": "bash_source"})
+    assert "complete -F __suse_demo_completion suse-demo" in result.output
+    assert "compopt" not in result.output and "nosort" not in result.output
+    assert "not supported" not in result.output
+
+
+def test_completion_installs_for_the_shell_named(project, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ZDOTDIR", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    out = project.demo("completion", "zsh").output
+    script = tmp_path / "home" / ".local" / "share" / "suse-demo" / "completion.zsh"
+    assert "compdef _suse_demo_completion suse-demo" in script.read_text()
+    assert "Open a new zsh" in out
+    assert "_SUSE_DEMO_COMPLETE=zsh_complete" in project.demo("completion", "zsh", "--print").output
+
+
+def test_completion_says_so_when_it_cannot_tell_the_shell(project, monkeypatch):
+    monkeypatch.setattr(cli.completion_mod, "detect", lambda: None)
+    assert "suse-demo completion zsh" in project.demo("completion", expect=1).output

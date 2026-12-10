@@ -308,6 +308,7 @@ suse-demo unlock -e ENV                     release a lock left by a run that di
 suse-demo ui                                the TUI: environments, runs you can watch
 suse-demo new [NAME]                        a new environment file, with the wizard
 suse-demo edit -e ENV                       an environment file, with the wizard
+suse-demo completion [SHELL] [--print]      set up Tab completion in fish, zsh or bash
 ```
 
 `suse-demo up mlm` brings up `mlm` and what it depends on. A re-run skips every
@@ -334,14 +335,25 @@ run the same command again.
   the runs on this machine; a run elsewhere keeps its logs there.
 - **Shell completion** fills in commands, options, environment names, and,
   from the chosen environment file, component names, `--until` stages and
-  log names. It reads only files, never AWS. Turn it on in your shell's
-  startup file:
+  log names. It reads only files, never AWS. Environment names come from
+  `envs/` in the current folder, where `-e NAME` looks too; anywhere else
+  `-e` completes file paths. To turn it on, run this once from the shell you
+  use, then open a new one:
 
   ```bash
-  eval "$(_SUSE_DEMO_COMPLETE=zsh_source suse-demo)"    # ~/.zshrc
-  eval "$(_SUSE_DEMO_COMPLETE=bash_source suse-demo)"   # ~/.bashrc
-  _SUSE_DEMO_COMPLETE=fish_source suse-demo | source    # ~/.config/fish/config.fish
+  suse-demo completion
   ```
+
+  It finds the shell it was run from (name one, as in `suse-demo completion
+  zsh`, to choose). fish gets `~/.config/fish/completions/suse-demo.fish`.
+  zsh and bash get a script in `~/.local/share/suse-demo/` and a line in
+  `~/.zshrc`, or `~/.bash_profile` (`~/.bashrc` on Linux), that loads it; for
+  zsh, the lines also run `compinit` if nothing has yet. Running it again
+  rewrites the script and adds nothing twice. The script asks `suse-demo`
+  what to offer on each Tab, so it keeps working after upgrades. bash 3.2,
+  the one macOS ships, works. `--print` prints the script instead, the same
+  one `_SUSE_DEMO_COMPLETE=<shell>_source suse-demo` gives, for a setup of
+  your own.
 
 ## The TUI
 

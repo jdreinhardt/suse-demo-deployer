@@ -17,7 +17,7 @@ from pathlib import Path
 import click
 import yaml
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
-from click.shell_completion import CompletionItem
+from click.shell_completion import BashComplete, CompletionItem, add_completion_class, get_completion_class
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
@@ -25,6 +25,7 @@ from rich.text import Text
 
 from . import __version__, aws, graph, migrate, operations, paths, proc, trust
 from . import backend as backend_mod
+from . import completion as completion_mod
 from . import hosts as hosts_mod
 from . import logs as logs_mod
 from . import permissions as permissions_mod
@@ -42,12 +43,45 @@ err = Console(stderr=True)
 # Each reads only files, never AWS, so a Tab never waits on the network.
 
 
+class _Bash(BashComplete):
+    """click's bash script needs bash 4.4 (compopt, complete -o nosort), and
+    macOS ships 3.2, where it fails to load. This one uses only what 3.2 has."""
+
+    source_template = """\
+_%(complete_func)s() {
+    local IFS=$'\\n'
+    local response completion type value
+    response=$(env COMP_WORDS="${COMP_WORDS[*]}" COMP_CWORD=$COMP_CWORD %(complete_var)s=bash_complete $1)
+    COMPREPLY=()
+    for completion in $response; do
+        IFS=',' read -r type value <<< "$completion"
+        case $type in
+            dir) COMPREPLY+=($(compgen -d -- "$value")) ;;
+            file) COMPREPLY+=($(compgen -f -- "$value")) ;;
+            plain) COMPREPLY+=("$value") ;;
+        esac
+    done
+    return 0
+}
+
+complete -F _%(complete_func)s %(prog_name)s
+"""
+
+    @staticmethod
+    def _check_version() -> None:
+        pass
+
+
+add_completion_class(_Bash, "bash")
+
+
 def _complete_env(ctx: click.Context, param: click.Parameter, incomplete: str) -> list[CompletionItem]:
-    """Names in envs/; a path once there is a slash in it."""
-    if "/" in incomplete or incomplete.startswith((".", "~")):
-        return [CompletionItem(incomplete, type="file")]
+    """Names in envs/ under the current folder, where -e NAME looks; a file
+    path once there is a slash in it, or where there is no envs/."""
     folder = Path("envs")
-    names = sorted(path.stem for path in folder.glob("*.yaml")) if folder.is_dir() else []
+    if "/" in incomplete or incomplete.startswith((".", "~")) or not folder.is_dir():
+        return [CompletionItem(incomplete, type="file")]
+    names = sorted(path.stem for path in folder.glob("*.yaml"))
     return [CompletionItem(name) for name in names if name.startswith(incomplete)]
 
 
@@ -997,6 +1031,28 @@ def edit(env_name: str) -> None:
 
 def _terminate_as_interrupt(signum, frame) -> None:
     raise KeyboardInterrupt
+
+
+@cli.command()
+@click.argument("shell", required=False, type=click.Choice(completion_mod.SHELLS))
+@click.option("--print", "print_only", is_flag=True, help="Print the completion script rather than installing it")
+def completion(shell: str | None, print_only: bool) -> None:
+    """Set up Tab completion for SHELL (fish, zsh or bash; default: the shell you run this from).
+
+    fish gets ~/.config/fish/completions/suse-demo.fish. zsh and bash get a
+    script in ~/.local/share/suse-demo/ and a line in ~/.zshrc, or
+    ~/.bash_profile (~/.bashrc on Linux), that loads it. Running it again
+    rewrites the script and adds nothing twice."""
+    shell = shell or completion_mod.detect()
+    if shell is None:
+        raise DemoError("could not tell which shell this is: name it, as in 'suse-demo completion zsh'")
+    source = get_completion_class(shell)(cli, {}, "suse-demo", "_SUSE_DEMO_COMPLETE").source()
+    if print_only:
+        click.echo(source, nl=not source.endswith("\n"))
+        return
+    for line in completion_mod.install(shell, source):
+        console.print(f"[green]✔[/green] {escape(line)}", highlight=False)
+    console.print(f"Open a new {shell} to use it.")
 
 
 def main() -> None:
