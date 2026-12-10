@@ -194,16 +194,24 @@ class Terraform:
             raise DemoError(f"tofu apply failed for {self.stage.id}")
         return self.outputs()
 
-    def plan(self, resolved: dict) -> int:
+    def plan(self, resolved: dict, out: Path | None = None) -> int:
+        """tofu plan; with out, the plan is saved there for show_plan."""
         self.prepare()
         environ = self._write_vars(resolved)
         return proc.run(
-            [tofu(), "plan", "-input=false", "-no-color", f"-var-file={self.var_file}"],
+            [tofu(), "plan", "-input=false", "-no-color", f"-var-file={self.var_file}", *([f"-out={out}"] if out else [])],
             cwd=self.module,
             env=self._tf_env(environ),
             log=self.run.log,
             echo=self.run.echo,
         )
+
+    def show_plan(self, planfile: Path) -> dict:
+        """A saved plan as JSON (tofu show -json)."""
+        result = proc.capture([tofu(), "show", "-json", "-no-color", str(planfile)], cwd=self.module, env=self._tf_env())
+        if result.returncode != 0:
+            raise DemoError(f"tofu show failed for {self.stage.id}: {result.stderr.strip()}")
+        return json.loads(result.stdout or "{}")
 
     def destroy(self, resolved: dict) -> None:
         self.prepare()
@@ -227,6 +235,15 @@ class Terraform:
         # Kept for display: a sensitive output that is not a string cannot be wrapped in Secret.
         self.sensitive = {k for k, v in raw.items() if v.get("sensitive")}
         return {k: (Secret(v["value"]) if v.get("sensitive") and isinstance(v["value"], str) else v["value"]) for k, v in raw.items()}
+
+    def resource_types(self) -> set[str]:
+        """The types of the managed resources in this stage's state."""
+        self.prepare()
+        result = proc.capture([tofu(), "state", "pull"], cwd=self.module, env=self._tf_env())
+        if result.returncode != 0:
+            raise DemoError(f"cannot read state for {self.stage.id}: {result.stderr.strip()}")
+        resources = json.loads(result.stdout).get("resources") or [] if result.stdout.strip() else []
+        return {r["type"] for r in resources if r.get("mode") == "managed" and r.get("type")}
 
     def resource_count(self) -> int:
         """Resources in this stage's state; 0 when there is no state yet."""

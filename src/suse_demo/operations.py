@@ -25,12 +25,13 @@ from rich.console import Console
 from rich.markup import escape
 from rich.text import Text
 
-from . import aws, checks, graph, refs, trust, ttl_aws
+from . import aws, checks, costs, graph, refs, trust, ttl_aws
 from . import backend as backend_mod
 from . import hosts as hosts_mod
 from . import snapshot as snapshot_mod
 from . import sweep as sweep_mod
 from . import ttl as ttl_mod
+from .actions.terraform import Terraform
 from .errors import DemoError, ValidationError
 from .model import Environment, load_environment, resolve_env_path
 from .runner import Down, Session, Up
@@ -514,6 +515,47 @@ def ssh_command(r: Reporter, env_name: str, host: str, user: str | None = None, 
     env.paths.ensure(env.paths.root)
     key = str(Path(env.aws["private_key"]).expanduser())
     return hosts_mod.ssh_command(target, rows, key, str(env.paths.known_hosts), user, command)
+
+
+def ttl_cost(env: Environment, record: ttl_mod.Record | None, hourly: float) -> tuple[float, float, bool] | None:
+    """(hours, cost, whether that is the time left) for plan's estimate: the
+    time left when a TTL is running, or the whole TTL the file sets when it
+    has not been applied yet. None without one."""
+    if record is not None and record.pending:
+        if record.expired():
+            return None
+        hours = (record.expires - ttl_mod.now()).total_seconds() / 3600
+        return hours, hourly * hours, True
+    if env.ttl is not None and (record is None or record.torn_down):
+        hours = env.ttl.seconds / 3600
+        return hours, hourly * hours, False
+    return None
+
+
+def resource_types(r: Reporter, env_name: str) -> set[str]:
+    """The resource types an environment's components declare, modules they
+    fetched included, and those in its deployed state: what suse-demo prices
+    update -e prices beyond the bundled components."""
+    env = load(r, env_name, check=False)
+    found: set[str] = set()
+    for config in env.components.values():
+        found |= costs.terraform_types(config.source.folder)
+    with Session(env, r.out) as session:
+        session.load_status()
+        for name, config in env.components.items():
+            for stage in config.definition.stages.values():
+                if stage.kind != "terraform":
+                    continue
+                modules = env.paths.stage(name, stage.name) / "tfdata" / "modules"
+                if modules.is_dir():
+                    found |= costs.terraform_types(modules)
+                if not session.stage_status(stage.id):
+                    continue  # never run: no state to read
+                try:
+                    found |= Terraform(session.stage_run(config, stage)).resource_types()
+                except DemoError as exc:
+                    r.out.print(f"[yellow]![/yellow] {escape(str(exc))}", highlight=False)
+    return found
 
 
 @dataclass

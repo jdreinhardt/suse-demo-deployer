@@ -10,14 +10,15 @@ import time
 import traceback
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from rich.console import Console
 from rich.markup import escape
 
+from . import costs, proc, refs
 from . import graph as graphs
-from . import proc, refs
 from .actions import StageRun
 from .actions import ansible as ansible_action
 from .actions import http as http_action
@@ -157,6 +158,12 @@ class Session:
         with self._outputs_lock:
             self._outputs[stage_id] = outputs
         return outputs
+
+    def assume_outputs(self, stage_id: str, outputs: dict) -> None:
+        """Planned outputs for a stage that is not deployed, so plan can plan
+        the stages after it. Only plan does this, and only for its session."""
+        with self._outputs_lock:
+            self._outputs[stage_id] = outputs
 
     def public_outputs(self, component: str, stage_name: str) -> dict:
         """A stage's outputs without the sensitive ones, for display."""
@@ -415,11 +422,49 @@ def show_graph(graph: graphs.Graph, say: Callable[[str], None]) -> None:
         say(f"  {stage_id:<{width}}  {'after ' + ', '.join(deps) if deps else '[dim]first[/dim]'}")
 
 
-def plan(session: Session, components: list[str]) -> bool:
+UNKNOWN = "(known after apply)"  # stands in for an output a plan cannot know
+
+
+def planned_outputs(doc: dict) -> dict:
+    """A plan's outputs as they will be once applied, with UNKNOWN for the
+    parts only the apply can tell (an id, an address). Downstream stages are
+    planned against these when the stage is not deployed yet."""
+
+    def fill(after: Any, unknown: Any) -> Any:
+        if unknown is True:
+            return UNKNOWN
+        if isinstance(after, dict) and isinstance(unknown, dict):
+            return {key: fill(after.get(key), unknown.get(key, False)) for key in {*after, *unknown}}
+        if isinstance(after, list) and isinstance(unknown, list):
+            return [fill(value, unknown[i] if i < len(unknown) else False) for i, value in enumerate(after)]
+        return after
+
+    return {
+        name: fill(change.get("after"), change.get("after_unknown", False)) for name, change in (doc.get("output_changes") or {}).items()
+    }
+
+
+@dataclass
+class Planned:
+    """What plan found: whether every plan that should work did, each stage's
+    plan as JSON, and the stages it could not plan, with why."""
+
+    ok: bool = True
+    plans: list[costs.StagePlan] = field(default_factory=list)
+    skipped: dict[str, str] = field(default_factory=dict)
+
+
+def plan(session: Session, components: list[str], echo: bool = True) -> Planned:
+    """tofu plan every terraform stage, in order. A stage that is not deployed
+    hands its planned outputs on, with UNKNOWN for what only the apply can
+    tell, so the stages after it are planned too. A plan made against those
+    that fails is reported as not planned rather than as a failure: the
+    missing values may be all that is wrong."""
     env = session.env
     names = graphs.with_dependencies(env, components or list(env.enabled()))
     graph = graphs.build(env, names)
     show_graph(graph, session.say)
+    result = Planned()
     if env.backend == "s3":
         from botocore.exceptions import ClientError
 
@@ -429,31 +474,55 @@ def plan(session: Session, components: list[str]) -> bool:
         try:
             aws.session(env).client("s3").head_bucket(Bucket=bucket)
         except ClientError:
-            session.say(f"State bucket {bucket} does not exist yet; 'suse-demo up' creates it. Nothing to plan against.")
-            return True
-    ok = True
+            session.say(f"[dim]State bucket {bucket} does not exist yet, so nothing is deployed: planning against empty state.[/dim]")
+            session.backend.scratch(env.paths.root / "plan-state")
+    assumed: set[str] = set()  # stages whose outputs are planned, not real
     for stage_id in graph.topo():
         stage = graph.nodes[stage_id]
-        if stage.kind != "terraform":
-            continue
         config = env.components[stage.component]
+        if stage.kind != "terraform":
+            if stage.kind == "script" and session.stage_status(stage_id).get("state") != "done":
+                assumed.add(stage_id)  # its outputs come only from running it
+            continue
         log_path = env.paths.logs / f"{stage_id}.plan.log"
         with log_path.open("w") as log:
-            run = session.stage_run(config, stage, log=log, echo=lambda line: session.say(f"  {escape(line)}"))
+            say_line = (lambda line: session.say(f"  {escape(line)}")) if echo else None
+            run = session.stage_run(config, stage, log=log, echo=say_line)
             try:
                 resolved = session.resolve(config, stage.spec)
             except refs.Unavailable as exc:
-                session.say(f"[dim]– {stage_id:<24} skipped: {escape(str(exc))}[/dim]")
+                result.skipped[stage_id] = str(exc)
+                session.say(f"[dim]– {stage_id:<24} not planned: {escape(str(exc))}[/dim]")
                 continue
-            session.say(f"[cyan]▶[/cyan] {stage_id:<24} tofu plan")
+            upstream = sorted(graph.ancestors(stage_id) & assumed)
+            against = f" (against planned outputs of {', '.join(upstream)})" if upstream else ""
+            session.say(f"[cyan]▶[/cyan] {stage_id:<24} tofu plan{against}")
+            terraform = Terraform(run)
+            planfile = terraform.stage_dir / "plan.tfplan"
             try:
-                if Terraform(run).plan(resolved.get("vars") or {}) != 0:
-                    ok = False
-                    session.say(f"[red]✖[/red] {stage_id} plan failed")
+                code = terraform.plan(resolved.get("vars") or {}, out=planfile)
+                doc = terraform.show_plan(planfile) if code == 0 else None
             except DemoError as exc:
-                ok = False
-                session.say(f"[red]✖[/red] {stage_id}: {escape(str(exc))}")
-    return ok
+                code, doc = 1, None
+                log.write(f"{exc}\n")
+            finally:
+                planfile.unlink(missing_ok=True)  # it can hold secret values
+            if doc is None:
+                if upstream:
+                    reason = f"could not be planned before {', '.join(upstream)} {'is' if len(upstream) == 1 else 'are'} deployed; see {log_path}"
+                    result.skipped[stage_id] = reason
+                    session.say(f"[yellow]–[/yellow] {stage_id} {escape(reason)}")
+                else:
+                    result.ok = False
+                    session.say(f"[red]✖[/red] {stage_id} plan failed; see {escape(str(log_path))}")
+                continue
+            result.plans.append(costs.StagePlan(stage.component, stage.name, doc))
+            try:
+                session.stage_outputs(stage.component, stage.name)
+            except refs.Unavailable:
+                session.assume_outputs(stage_id, planned_outputs(doc))
+                assumed.add(stage_id)
+    return result
 
 
 # --- down -----------------------------------------------------------------------

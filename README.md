@@ -42,6 +42,10 @@ Everything runs in your AWS account and is billed to it while it exists.
   far. Both are off in the example environment.
 - `liz` calls Amazon Bedrock, billed per token.
 
+`suse-demo plan -e <name>` estimates what an environment costs to run before
+you deploy it: per component, per hour and per day, and for its TTL if it
+has one (see [What will it cost?](#what-will-it-cost)).
+
 When you are finished:
 
 ```bash
@@ -270,8 +274,10 @@ boundary and any Organizations SCPs, for the environment's region.
 ```
 suse-demo validate -e ENV [--offline]       check everything, change nothing
               [--principal ARN]             check another role's AWS permissions
-suse-demo plan -e ENV [COMPONENTS]          tofu plan the stages whose inputs exist
-              [--graph]                     only show which stage waits for which
+suse-demo plan -e ENV [COMPONENTS]          tofu plan every stage, and estimate the cost
+              [--graph] [--json]            --graph: only the order; --json: the estimate
+suse-demo prices update [-e ENV]            fetch current prices for plan's estimate
+              [--include TYPE] [-o FILE]
 suse-demo up -e ENV [COMPONENTS]            deploy, resuming where the last run stopped
               [--until COMPONENT.STAGE]     stop after this stage
               [--parallel N] [-v]
@@ -314,6 +320,50 @@ suse-demo completion [SHELL] [--print]      set up Tab completion in fish, zsh o
 `suse-demo up mlm` brings up `mlm` and what it depends on. A re-run skips every
 stage whose inputs and code are unchanged, so after a failure fix the cause and
 run the same command again.
+
+### What will it cost?
+
+`suse-demo plan -e <name>` plans every Terraform stage and ends with an
+estimate of what the result costs to run:
+
+```
+                            per hour  per day
+networking                   $0.0514    $1.23
+  NAT gateway                $0.0450
+  ...
+mlm                          $0.5427   $13.03
+  m6a.xlarge (Linux)         $0.1728
+  50 GB io1, 2500 IOPS       $0.2312
+  ...
+total                        $0.5941   $14.26
+For its 8h TTL: about $4.75
+```
+
+It works before anything is deployed. A stage whose inputs come from a
+component that is not deployed yet is planned against that component's
+planned outputs, with a stand-in for values only the apply can tell (an id,
+an address). A stage that cannot be planned that way is listed as not
+planned, and left out of the totals. With a TTL running, the last line is
+the cost until it expires.
+
+It is an estimate, and actual charges will vary:
+
+- Prices are **us-east-1 on-demand** rates; other regions differ a little.
+- Instances are priced for their image's operating system, so SLES
+  pay-as-you-go images include the SUSE charge. **AWS Marketplace fees**
+  (the MLM server, SL Micro) are not included; the estimate names the images.
+- **Charges by use** are left out: data through the NAT gateway and load
+  balancers, transfer out, requests, snapshots, and Bedrock tokens for `liz`.
+- A resource type the estimate has no rule for is listed as **not priced**.
+
+The prices come from AWS's public Price List and ship with suse-demo in
+`catalog/prices.json`, so planning reads no price data over the network.
+`suse-demo prices update` fetches current ones to
+`~/.cache/suse-demo/prices.json`, which `plan` uses when it is newer. It
+keeps every instance type and EBS volume type, and prices the services the
+bundled components use; `-e <name>` adds what that environment's components
+and deployed state use, and `--include aws_<type>` adds one by name.
+`plan --json` prints the estimate, every item included, for scripts.
 
 ### Hosts, logs and shell completion
 

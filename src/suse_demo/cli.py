@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -23,12 +24,13 @@ from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, aws, graph, migrate, operations, paths, proc, trust
+from . import __version__, aws, costs, graph, migrate, operations, paths, proc, trust
 from . import backend as backend_mod
 from . import completion as completion_mod
 from . import hosts as hosts_mod
 from . import logs as logs_mod
 from . import permissions as permissions_mod
+from . import prices as prices_mod
 from . import schema as schema_mod
 from . import sources as sources_mod
 from . import ttl as ttl_mod
@@ -200,19 +202,86 @@ def validate(env_name: str, offline: bool, principal: str | None) -> None:
 @ENV_OPTION
 @COMPONENTS_ARGUMENT
 @click.option("--graph", "graph_only", is_flag=True, help="Only show which stages wait for which; touches nothing")
-def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool) -> None:
-    """tofu plan every terraform stage whose inputs exist."""
+@click.option("--json", "as_json", is_flag=True, help="Print only the cost estimate, as JSON; tofu's output goes to the logs")
+def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool, as_json: bool) -> None:
+    """tofu plan every terraform stage, and estimate what the result costs to run.
+
+    Stages after one that is not deployed yet are planned against its planned
+    outputs, so a new environment is planned, and priced, whole."""
     env = _load(env_name, shared=not graph_only)
     if graph_only:
         show_graph(graph.build(env, graph.with_dependencies(env, list(components) or list(env.enabled()))), console.print)
         return
     _require_trust(env, env_name, graph.with_dependencies(env, list(components)) if components else None)
     _preflight(env, _secrets_used_by_terraform(env))
-    with Session(env, console) as session:
+    quiet = Console(file=io.StringIO()) if as_json else console
+    with Session(env, quiet) as session:
         session.load_status()
-        ok = _in_worker(lambda: plan(session, list(components)))
+        holder: dict = {}
+
+        def work() -> bool:
+            holder["planned"] = plan(session, list(components), echo=not as_json)
+            return holder["planned"].ok
+
+        ok = _in_worker(work)
+        try:
+            record = ttl_mod.Record.from_dict(session.store.load_ttl())
+        except Exception:  # noqa: BLE001 - the TTL only adds a line to the estimate
+            record = None
+    planned = holder["planned"]
+    table = prices_mod.load()
+    estimate = costs.estimate(planned.plans, table, planned.skipped)
+    ttl_cost = operations.ttl_cost(env, record, estimate.hourly)
+    if as_json:
+        data = {"ok": ok, **estimate.to_dict()}
+        if ttl_cost:
+            data["ttl"] = {"hours": round(ttl_cost[0], 2), "cost": round(ttl_cost[1], 2), "until_expiry": ttl_cost[2]}
+        click.echo(json.dumps(data, indent=2))
+    else:
+        _print_estimate(estimate, table, ttl_cost)
     if not ok:
         sys.exit(1)
+
+
+def _print_estimate(estimate: costs.Estimate, table: dict, ttl_cost: tuple[float, float, bool] | None) -> None:
+    console.print()
+    if not table["sections"]:
+        console.print("[yellow]No price table, so no cost estimate: 'suse-demo prices update' makes one.[/yellow]")
+        return
+    console.rule("[bold]Estimated cost")
+    grid = Table(box=None, pad_edge=False, show_header=True, header_style="bold")
+    grid.add_column("")
+    grid.add_column("per hour", justify="right")
+    grid.add_column("per day", justify="right")
+    for component, total in estimate.by_component().items():
+        grid.add_row(f"[bold]{escape(component)}[/bold]", costs.money(total), costs.money(total * 24))
+        grouped: dict[str, list[float]] = {}
+        for item in estimate.items:
+            if item.component == component:
+                grouped.setdefault(item.what, []).append(item.hourly)
+        for what, rates in grouped.items():
+            label = f"{len(rates)} × {what}" if len(rates) > 1 else what
+            grid.add_row(f"  [dim]{escape(label)}[/dim]", f"[dim]{costs.money(sum(rates))}[/dim]", "")
+    grid.add_row("[bold]total[/bold]", f"[bold]{costs.money(estimate.hourly)}[/bold]", f"[bold]{costs.money(estimate.hourly * 24)}[/bold]")
+    console.print(grid)
+    if ttl_cost:
+        hours, cost, until_expiry = ttl_cost
+        span = ttl_mod.span(timedelta(hours=hours))
+        what = f"Until it expires, in {span}" if until_expiry else f"For its {span} TTL"
+        console.print(f"[bold]{what}: about {costs.money(cost)}[/bold]", highlight=False)
+    if estimate.unpriced:
+        console.print("\n[yellow]Not priced[/yellow] (left out of the totals):")
+        for entry in estimate.unpriced:
+            console.print(f"  {escape(entry.component)}: {escape(entry.address)}: {escape(entry.reason)}", highlight=False)
+    if estimate.skipped:
+        console.print("\n[yellow]Not planned[/yellow], so not in the totals:")
+        for stage_id, reason in estimate.skipped.items():
+            console.print(f"  {escape(stage_id)}: {escape(reason)}", highlight=False)
+    console.print()
+    for note in estimate.notes:
+        console.print(f"[dim]{escape(note)}[/dim]", highlight=False)
+    if estimate.published:
+        console.print(f"[dim]Prices as AWS published them on {escape(estimate.published[:10])}.[/dim]", highlight=False)
 
 
 @cli.command()
@@ -1031,6 +1100,57 @@ def edit(env_name: str) -> None:
 
 def _terminate_as_interrupt(signum, frame) -> None:
     raise KeyboardInterrupt
+
+
+@cli.group()
+def prices() -> None:
+    """The price table behind plan's cost estimate."""
+
+
+@prices.command("update")
+@click.option(
+    "-e",
+    "--env",
+    "env_names",
+    multiple=True,
+    metavar="ENV",
+    shell_complete=_complete_env,
+    help="Also what this environment's components declare and its deployed state holds (repeatable)",
+)
+@click.option("--include", multiple=True, metavar="TYPE", help="Also price this resource type, such as aws_eks_cluster (repeatable)")
+@click.option(
+    "-o", "--output", type=click.Path(dir_okay=False, path_type=Path), help="Where to write it (default ~/.cache/suse-demo/prices.json)"
+)
+def prices_update(env_names: tuple[str, ...], include: tuple[str, ...], output: Path | None) -> None:
+    """Fetch current us-east-1 prices from AWS's public price list.
+
+    Prices what the bundled components' Terraform declares, and what -e and
+    --include add. Every instance type and EBS volume type is kept, so other
+    sizes and families are priced too. plan uses the newer of this table and
+    the one that ships with suse-demo."""
+    kinds = costs.terraform_types(paths.home() / "components")
+    for name in env_names:
+        kinds |= operations.resource_types(REPORT, name)
+    for kind in include:
+        if kind not in costs.RULES:
+            why = "costs nothing by itself" if costs.is_free(kind) else "has no pricing rule yet, so plan cannot price it"
+            console.print(f"[yellow]![/yellow] {escape(kind)} {why}", highlight=False)
+    kinds |= set(include)
+    sources, unknown = costs.sources_for(kinds)
+    sources.add("ec2")  # instances and volumes, which nearly everything uses
+    table = prices_mod.build(sources, say=lambda line: console.print(f"[dim]{escape(line)}[/dim]", highlight=False))
+    target = output or prices_mod.user_path()
+    prices_mod.write(table, target)
+    sections = table["sections"]
+    count = len(sections.get("instances", {}).get("types", {}))
+    console.print(
+        f"[green]✔[/green] Wrote {escape(str(target))}: {count} instance types and {', '.join(s for s in sections if s != 'instances')}",
+        highlight=False,
+    )
+    if unknown:
+        console.print(
+            f"[yellow]![/yellow] No pricing rule for {', '.join(sorted(unknown))}: plan lists them as not priced.", highlight=False
+        )
 
 
 @cli.command()

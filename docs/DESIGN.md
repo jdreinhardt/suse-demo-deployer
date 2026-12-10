@@ -572,6 +572,59 @@ written into `.build/`, Terraform variable files or logs. Credentials that
 components generate (the MLM and Rancher admin passwords) are stage outputs,
 shown by `suse-demo outputs`.
 
+## Cost estimate
+
+`suse-demo plan` ends with what the planned environment costs to run, per
+component, per hour and per day, and for its TTL. See
+[decision 0009](decisions/0009-cost-estimate-from-chained-plans.md) for why
+it is built this way.
+
+**From the plans.** What a component creates is decided by its Terraform:
+defaults in variables, loops over maps (Rancher's nodes are a sum over its
+`clusters` input). Only a plan knows the result, so the estimate reads each
+stage's plan (`tofu plan -out`, then `tofu show -json`), not the environment
+file. Every resource the plan keeps or creates is priced; deleted ones are
+not.
+
+**Chained plans.** Before a first deploy, every stage after `networking`
+needs outputs that do not exist yet. `plan` therefore plans the stages in
+order, and a stage that is not deployed hands its planned outputs on, with
+the stand-in `(known after apply)` for the parts only the apply can tell.
+The bundled modules pass such values straight to resources, so they plan
+cleanly. A module that rejects the stand-in (a validation that parses an id)
+is reported as not planned rather than as a failure, since the stand-in may
+be all that is wrong. A stage that needs a script's outputs before it has
+run cannot be planned. When the state bucket does not exist yet, nothing is
+deployed, so `plan` plans against empty local state under `.build/<env>/`.
+
+**Rules.** `costs.py` holds a rule for each billable resource type: an
+instance's type and its image's platform (the AMI's usage operation, the
+same code the price list uses, so SLES pay-as-you-go is priced as SUSE),
+its disks and public address; EBS volumes by type, size, IOPS and
+throughput; Elastic IPs, the NAT gateway, load balancers, the EKS control
+plane and node groups, Route 53 zones and interface endpoints. Types that
+cost nothing by themselves (security groups, routes, IAM, Kubernetes
+objects) are listed as free. Anything else is shown as not priced, so a new
+billable type in a component is visible rather than silently cheap. Monthly
+prices are turned into hourly ones at AWS's 730 hours a month.
+
+**Prices.** AWS's Price List for EC2 in one region is about 300 MB, too
+large to read at plan time. `prices.py` reads it once, with the smaller
+files for VPC, ELB, EKS and Route 53, and keeps what the rules need in a
+100 KB table: every instance type at its Linux, SUSE, RHEL, Ubuntu Pro and
+Windows rates, and every EBS volume type with its IOPS tiers and throughput
+charge. Which files it reads follows from the resource types to price: those
+the bundled components' Terraform declares, plus `-e` (an environment's
+components, the modules they fetched and its deployed state) and
+`--include`. The table ships in `catalog/prices.json`; `prices update`
+writes a newer one to the cache, and `plan` takes each section from the
+newer of the two. Only us-east-1 is kept: other regions differ by a few
+percent, and the estimate says so.
+
+**Left out.** Charges by use (data processing, transfer, requests), AWS
+Marketplace software fees (named in the estimate), Bedrock tokens, and the
+few cents a TTL teardown build costs.
+
 ## Lifetimes (TTL)
 
 A demo left running after an event costs money until someone notices. An
@@ -1230,8 +1283,6 @@ stay CLI-only; the dashboard names them.
   [Component sources and versions](#component-sources-and-versions).
 - **A component registry or index**, if there are enough external components
   to be worth listing.
-- **Cost estimate** in `suse-demo plan`, from instance counts, types and the PAYG
-  licence charge.
 - **Other cloud providers.** The image catalog is already shaped for it:
   fields true of the OS sit beside a `sources` block keyed by provider (see
   [catalog/README.md](../catalog/README.md)), so a new cloud adds entries

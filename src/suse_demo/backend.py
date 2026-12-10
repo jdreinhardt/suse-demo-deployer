@@ -48,8 +48,16 @@ class Backend:
         self.env = env
         self.kind = env.backend
         self.config = dict(env.state.get("config") or {})
+        self.scratch_root: Path | None = None
         if found := problems(env):
             raise DemoError(found[0])
+
+    def scratch(self, root: Path) -> None:
+        """Plan against empty local state under root from now on, for an
+        environment whose state bucket does not exist yet: nothing of it is
+        deployed, so empty state is what the bucket would hold."""
+        self.kind = "local"
+        self.scratch_root = root
 
     # --- Terraform ---
 
@@ -72,7 +80,7 @@ class Backend:
             if self.env.aws.get("profile") and "profile" not in settings:
                 settings["profile"] = self.env.aws["profile"]
         elif self.kind == "local":
-            path = self.env.paths.local_state / component / f"{stage}.tfstate"
+            path = (self.scratch_root or self.env.paths.local_state) / component / f"{stage}.tfstate"
             self.env.paths.ensure(path.parent)
             settings = {"path": str(path)}
         elif self.kind == "gcs":
