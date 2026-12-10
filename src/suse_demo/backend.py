@@ -18,6 +18,7 @@ import json
 import os
 import socket
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -100,10 +101,6 @@ class Backend:
             return S3Store(self.env, self.config["bucket"], self.config.get("region", self.env.region))
         return LocalStore(self.env)
 
-    @property
-    def shared_status(self) -> bool:
-        return self.kind in ("s3", "local")
-
 
 class SharedLock:
     """env.lock beside the status in an s3 backend; .build/<env>/env.lock is a cache of it."""
@@ -149,6 +146,9 @@ class StatusStore:
 
     def __init__(self, env: Environment):
         self.env = env
+        # The lock this store acquired, so release() removes that one only: after
+        # an unlock, another run may hold the lock, and it is not ours to delete.
+        self._held: dict | None = None
 
     def _cache_write(self, data: dict) -> None:
         self.env.paths.ensure(self.env.paths.root)
@@ -172,6 +172,18 @@ class StatusStore:
         raise NotImplementedError
 
     def release(self) -> None:
+        """Releases the lock acquire() took, if this run still holds it."""
+        held, self._held = self._held, None
+        if held is None:
+            return
+        try:
+            current = self.holder()
+        except Exception:  # noqa: BLE001 - unreadable: leave it, unlock can release it
+            return
+        if current is not None and current.get("run") == held["run"]:
+            self._delete_lock()
+
+    def _delete_lock(self) -> None:
         raise NotImplementedError
 
     def force_release(self) -> bool:
@@ -186,7 +198,13 @@ class StatusStore:
 
     @staticmethod
     def _holder(command: str) -> dict:
-        return {"host": socket.gethostname(), "pid": os.getpid(), "command": command, "since": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+        return {
+            "host": socket.gethostname(),
+            "pid": os.getpid(),
+            "command": command,
+            "since": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "run": uuid.uuid4().hex,
+        }
 
     @staticmethod
     def _locked(holder: dict) -> DemoError:
@@ -219,16 +237,18 @@ class LocalStore(StatusStore):
                     lock.unlink(missing_ok=True)  # left by a run that died
                     continue
                 raise self._locked(holder) from None
+            holder = self._holder(command)
             with os.fdopen(fd, "w") as handle:
-                json.dump(self._holder(command), handle)
+                json.dump(holder, handle)
+            self._held = holder
             return
 
-    def release(self) -> None:
+    def _delete_lock(self) -> None:
         self.env.paths.lock.unlink(missing_ok=True)
 
     def force_release(self) -> bool:
         existed = self.env.paths.lock.exists()
-        self.release()
+        self._delete_lock()
         return existed
 
     def holder(self) -> dict | None:
@@ -271,9 +291,9 @@ class S3Store(StatusStore):
         self._cache_write(data)
 
     def acquire(self, command: str) -> None:
-        body = json.dumps(self._holder(command)).encode()
+        holder = self._holder(command)
         try:
-            self.s3.put_object(Bucket=self.bucket, Key=self.lock_key, Body=body, IfNoneMatch="*")
+            self.s3.put_object(Bucket=self.bucket, Key=self.lock_key, Body=json.dumps(holder).encode(), IfNoneMatch="*")
         except ClientError as exc:
             if aws.error_code(exc) not in ("PreconditionFailed", "ConditionalRequestConflict"):
                 raise
@@ -282,8 +302,9 @@ class S3Store(StatusStore):
             except (ClientError, json.JSONDecodeError):
                 holder = {}
             raise self._locked(holder) from None
+        self._held = holder
 
-    def release(self) -> None:
+    def _delete_lock(self) -> None:
         self.s3.delete_object(Bucket=self.bucket, Key=self.lock_key)
 
     def force_release(self) -> bool:
@@ -291,7 +312,7 @@ class S3Store(StatusStore):
             self.s3.head_object(Bucket=self.bucket, Key=self.lock_key)
         except ClientError:
             return False
-        self.release()
+        self._delete_lock()
         return True
 
     def holder(self) -> dict | None:

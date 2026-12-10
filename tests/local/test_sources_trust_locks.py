@@ -170,6 +170,21 @@ def test_a_held_lock_stops_a_second_run(project):
     project.demo("up", "-e", "t1", "--skip-checks")
 
 
+def test_release_leaves_a_lock_another_run_took_after_an_unlock(project):
+    from suse_demo.backend import Backend
+    from suse_demo.model import load_environment
+
+    env = load_environment(project.env(), check=False)
+    first, second = Backend(env).store(), Backend(env).store()
+    first.acquire("up")
+    assert second.force_release() is True
+    second.acquire("down")
+    first.release()
+    assert second.holder()["command"] == "down"
+    second.release()
+    assert second.holder() is None
+
+
 def test_a_lock_left_by_a_dead_run_is_taken_over(project):
     project.env()
     project.demo("trust", "-e", "t1", "-y")

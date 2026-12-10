@@ -105,12 +105,9 @@ def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool) -> No
         return
     _require_trust(env, env_name, graph.with_dependencies(env, list(components)) if components else None)
     _preflight(env, _secrets_used_by_terraform(env))
-    session = Session(env, console)
-    session.load_status()
-    try:
+    with Session(env, console) as session:
+        session.load_status()
         ok = _in_worker(lambda: plan(session, list(components)))
-    finally:
-        session.close()
     if not ok:
         sys.exit(1)
 
@@ -119,7 +116,7 @@ def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool) -> No
 @ENV_OPTION
 @click.argument("components", nargs=-1)
 @click.option("--until", metavar="COMPONENT.STAGE", help="Stop after this stage (and what it needs)")
-@click.option("--parallel", default=4, show_default=True, help="Stages run at once")
+@click.option("--parallel", default=4, show_default=True, type=click.IntRange(min=1), help="Stages run at once")
 @click.option("-v", "--verbose", is_flag=True, help="Stream tofu and ansible output")
 @click.option("--skip-checks", is_flag=True, help="Skip the AWS checks validate runs (key pair, quotas, images, state bucket)")
 def up(env_name: str, components: tuple[str, ...], until: str | None, parallel: int, verbose: bool, skip_checks: bool) -> None:
@@ -160,8 +157,8 @@ def down(env_name: str, components: tuple[str, ...], cascade: bool, yes: bool, v
 def status(env_name: str) -> None:
     """Show each stage's progress."""
     env = _load(env_name, check=False)
-    session = Session(env, console)
-    session.load_status()
+    with Session(env, console) as session:
+        session.load_status()
     table = Table(box=None, pad_edge=False)
     for column in ("stage", "state", "finished", "took", "note"):
         table.add_column(column)
@@ -169,7 +166,6 @@ def status(env_name: str) -> None:
         style = operations.STATE_STYLES.get(row.state, "dim")
         table.add_row(row.stage, f"[{style}]{row.state}[/]", row.finished, row.took, escape(row.note))
     console.print(table)
-    session.close()
 
 
 HOST_HEADERS = {"host": "Host", "group": "Group", "public_ip": "Public IP", "private_ip": "Private IP", "fqdn": "FQDN", "user": "User"}
@@ -219,15 +215,14 @@ def outputs(env_name: str, components: tuple[str, ...], show_all: bool, as_json:
     unknown = [c for c in components if c not in env.components]
     if unknown:
         raise DemoError(f"{', '.join(unknown)} not in {env.file}")
-    session = Session(env, console)
-    session.load_status()
     names = [n for n in graph.with_dependencies(env, list(env.enabled())) if not components or n in components]
     collected = {}
-    for name in names:
-        data = operations.component_outputs(session, name, show_all or as_json)
-        if data["show"] or data["hosts"] or data["outputs"]:
-            collected[name] = data
-    session.close()
+    with Session(env, console) as session:
+        session.load_status()
+        for name in names:
+            data = operations.component_outputs(session, name, show_all or as_json)
+            if data["show"] or data["hosts"] or data["outputs"]:
+                collected[name] = data
     if as_json:
         click.echo(json.dumps(collected, indent=2, default=str))
         return
@@ -259,25 +254,24 @@ def sweep(env_name: str, delete: bool, yes: bool) -> None:
 def migrate_state(env_name: str, kind: str, pairs: tuple[str, ...], yes: bool) -> None:
     """Move the environment's state to another backend, and update its file."""
     env = _load(env_name, check=False)
-    session = Session(env, console)
-    session.load_status()
     target = migrate.target_state(kind, pairs)
-    migration = migrate.Migration(session, target, lambda line: console.print(line, highlight=False))
-    session.store.acquire("migrate-state")
-    try:
-        stages = migration.plan()
-        names = ", ".join(f"{c.name}.{s.name}" for c, s in stages) or "none"
-        console.print(f"State in {escape(migrate.describe(env.state))}: {names}", highlight=False)
-        if not yes and not click.confirm(
-            f"Copy it to {migrate.describe(target)} and point {env.file.name} there? The old state is kept as a backup."
-        ):
-            sys.exit(1)
-        counted: dict[str, int] = {}
-        _in_worker(lambda: bool(counted.setdefault("moved", migration.run())) or True)
-        moved = counted["moved"]
-    finally:
-        session.store.release()
-        session.close()
+    with Session(env, console) as session:
+        session.load_status()
+        migration = migrate.Migration(session, target, lambda line: console.print(line, highlight=False))
+        session.store.acquire("migrate-state")
+        try:
+            stages = migration.plan()
+            names = ", ".join(f"{c.name}.{s.name}" for c, s in stages) or "none"
+            console.print(f"State in {escape(migrate.describe(env.state))}: {names}", highlight=False)
+            if not yes and not click.confirm(
+                f"Copy it to {migrate.describe(target)} and point {env.file.name} there? The old state is kept as a backup."
+            ):
+                sys.exit(1)
+            counted: dict[str, int] = {}
+            _in_worker(lambda: bool(counted.setdefault("moved", migration.run())) or True)
+            moved = counted["moved"]
+        finally:
+            session.store.release()
     if migrate.rewrite_state_block(env.file, target):
         console.print(
             f"[green]Moved {moved} stage{'s' if moved != 1 else ''}; {escape(str(env.file))} now uses {escape(migrate.describe(target))}.[/green]"

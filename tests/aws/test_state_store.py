@@ -130,6 +130,17 @@ def test_the_holder_is_read_from_the_bucket(store, env):
     assert other.holder() == {} and backend.run_alive({}) is None
 
 
+def test_release_leaves_a_lock_another_run_took_after_an_unlock(store, env):
+    store.acquire("up")
+    assert store.force_release() is True  # someone ran unlock while it was going
+    other = backend.Backend(env).store()
+    other.acquire("down")
+    store.release()  # the first run ends: the lock is no longer its own
+    assert other.holder()["command"] == "down"
+    other.release()
+    assert other.holder() is None
+
+
 def test_an_unreadable_lock_still_refuses(store):
     s3().put_object(Bucket=BUCKET, Key="t1/_demo/lock", Body=b"not json")
     with pytest.raises(

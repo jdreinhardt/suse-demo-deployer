@@ -305,6 +305,8 @@ docs/decisions/                why things are the way they are
 src/suse_demo/                 the CLI
 scripts/bump_tofu.py           pin a new OpenTofu release from its signed
                                checksums (needs gpg, cosign or sigstore)
+scripts/bump_collections.py    pin newer Ansible collections, listing the
+                               changes that could break the playbooks
 .build/<env>/                  generated per environment: Terraform working
                                data, inventories, credentials (gitignored)
 ```

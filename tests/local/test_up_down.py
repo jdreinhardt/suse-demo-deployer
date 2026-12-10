@@ -31,6 +31,21 @@ def test_a_failure_resumes_at_the_failed_stage(project):
     assert project.states()["toy-app.prepare"] == "done"
 
 
+def test_an_unexpected_error_fails_the_stage_rather_than_leaving_it_running(project, monkeypatch):
+    from suse_demo.actions import script as script_action
+
+    def broken(run, spec):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(script_action, "run_script", broken)
+    project.env()
+    failed = project.trusted_up(expect=1)
+    assert "unexpected error: OSError: disk full" in failed.output
+    assert project.states() == {"toy-net.vpc": "done", "toy-app.prepare": "failed"}
+    assert project.status()["toy-app.prepare"]["error"] == "OSError: disk full"
+    assert "Traceback" in (project.build() / "logs" / "toy-app.prepare.log").read_text()
+
+
 def test_status_lists_every_stage(project):
     project.env()
     project.demo("trust", "-e", "t1", "-y")
@@ -94,3 +109,9 @@ def test_down_destroys_the_terraform_resources(project):
     assert '"terraform_data"' not in state.read_text()
     again = project.demo("down", "-e", "t1", "-y")
     assert "nothing deployed" in again.output
+
+
+def test_parallel_must_be_at_least_one(project):
+    project.env()
+    refused = project.demo("up", "-e", "t1", "--parallel", "0", expect=2)
+    assert "--parallel" in refused.output and "0 is not in the range x>=1" in refused.output

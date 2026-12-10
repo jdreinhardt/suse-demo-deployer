@@ -145,3 +145,28 @@ def test_list_says_status_in_words(project):
     project.trusted_up()
     listed = project.demo("list").output
     assert " up " in listed and "lock" not in listed  # no lock column while nothing holds one
+
+
+def test_a_refused_run_closes_its_session(project, monkeypatch):
+    """The TUI is one process: a run refused before it starts must not leave its log open."""
+    import pytest
+
+    from suse_demo import runner
+    from suse_demo.errors import DemoError
+
+    opened: list[runner.Session] = []
+    real_init = runner.Session.__init__
+
+    def tracking_init(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        opened.append(self)
+
+    monkeypatch.setattr(runner.Session, "__init__", tracking_init)
+    project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    r, _, _ = reporter()
+    with pytest.raises(DemoError, match="--until nope"):
+        operations.up(r, "t1", until="nope", skip_checks=True)
+    with pytest.raises(DemoError, match="not in"):
+        operations.down(r, "t1", components=["nope"], yes=True)
+    assert len(opened) == 2 and all(s.tool_log.closed for s in opened)

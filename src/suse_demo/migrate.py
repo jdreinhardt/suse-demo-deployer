@@ -20,7 +20,7 @@ import yaml
 from botocore.exceptions import ClientError
 
 from . import aws, proc
-from .actions.terraform import Terraform, _initialized
+from .actions.terraform import Terraform, forget
 from .backend import Backend
 from .envfile import EnvFile
 from .errors import DemoError
@@ -107,7 +107,7 @@ class Migration:
         """Copies one stage's state. False when the source has none worth copying."""
         run = self.session.stage_run(config, stage)
         tf = Terraform(run)
-        _initialized.discard(f"{self.env.name}/{stage.id}")
+        forget(self.env.name, stage.id)
         tf.prepare()  # copies the module and inits it against the current backend
         before = self._pull(tf)
         if not before.get("resources") and not before.get("outputs"):
@@ -131,7 +131,7 @@ class Migration:
             env=tf._tf_env(),
             log=run.log,
         )
-        _initialized.discard(f"{self.env.name}/{stage.id}")
+        forget(self.env.name, stage.id)
         if code != 0:
             raise DemoError(f"tofu init -migrate-state failed for {stage.id}; see {Path(run.log.name)}")
         after = self._pull(tf)

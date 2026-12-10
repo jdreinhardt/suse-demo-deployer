@@ -15,6 +15,7 @@ environment variables, never into a file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -30,8 +31,18 @@ from ..secrets import Secret, contains_secret
 from . import StageRun, tree_hash, write_private
 
 _VARIABLE = re.compile(r'^\s*variable\s+"([^"]+)"', re.MULTILINE)
-_initialized: set[str] = set()
+# What each stage's work directory was last initialized from in this process:
+# "<env>/<stage id>" -> a fingerprint of the module, the catalog and the backend
+# settings. A long-lived process (the TUI) copies and inits again when any of
+# them changes, so an edited module or a new state block is never applied stale.
+_initialized: dict[str, str] = {}
 _init_lock = threading.Lock()
+
+
+def forget(env_name: str, stage_id: str) -> None:
+    """Makes the next prepare() copy and init the stage afresh."""
+    with _init_lock:
+        _initialized.pop(f"{env_name}/{stage_id}", None)
 
 
 def tofu() -> str:
@@ -93,11 +104,18 @@ class Terraform:
         environ.update(extra or {})
         return environ
 
+    def _fingerprint(self) -> str:
+        backend = self.run.backend
+        settings = [backend.tf_block(), *backend.init_args(self.run.config.name, self.stage.name)]
+        return hashlib.sha256("\0".join([content_hash(self.run), *settings]).encode()).hexdigest()
+
     def prepare(self) -> None:
-        """Copies the module afresh and initializes it, once per process."""
+        """Copies the module afresh and initializes it: once per process, and
+        again whenever the module, the catalog or the backend settings change."""
         key = f"{self.env.name}/{self.stage.id}"
+        fingerprint = self._fingerprint()
         with _init_lock:
-            if key in _initialized:
+            if _initialized.get(key) == fingerprint:
                 return
             self.env.paths.ensure(self.stage_dir)
             if self.src_root.exists():
@@ -128,7 +146,7 @@ class Terraform:
             )
             if code != 0:
                 raise DemoError(f"tofu init failed for {self.stage.id}; see {self.run.log.name}")
-            _initialized.add(key)
+            _initialized[key] = fingerprint
 
     # --- Variables ---
 

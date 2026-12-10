@@ -157,21 +157,20 @@ def up(
     where it stopped. Returns (every stage done, the environment);
     KeyboardInterrupt passes through once the lock is released."""
     env = load(r, env_name)
-    session = Session(env, r.out, verbose=verbose, on_status=on_status)
-    runner = Up(session, list(components or []), until, parallel)
-    running = {sid.split(".")[0] for sid in runner.graph.nodes}
-    require_trust(env, env_name, running)
-    preflight(r, env, remote=not skip_checks, only=running)
-    if note := session.backend.prepare():
-        r.out.print(f"[dim]{note}[/dim]")
-    session.store.acquire("up")
-    try:
-        record_deployed(r, env, running)
-        session.load_status()
-        return runner.run(), env
-    finally:
-        session.store.release()
-        session.close()
+    with Session(env, r.out, verbose=verbose, on_status=on_status) as session:
+        runner = Up(session, list(components or []), until, parallel)
+        running = {sid.split(".")[0] for sid in runner.graph.nodes}
+        require_trust(env, env_name, running)
+        preflight(r, env, remote=not skip_checks, only=running)
+        if note := session.backend.prepare():
+            r.out.print(f"[dim]{note}[/dim]")
+        session.store.acquire("up")
+        try:
+            record_deployed(r, env, running)
+            session.load_status()
+            return runner.run(), env
+        finally:
+            session.store.release()
 
 
 def down(
@@ -190,30 +189,25 @@ def down(
     Ctrl-C clean)."""
     env = load(r, env_name, sources_mode="teardown")
     preflight(r, env, secrets_used_by_terraform(env, teardown=True))
-    session = Session(env, r.out, verbose=verbose, on_status=on_status)
-    session.load_status()
-    runner = Down(session, list(components or []), cascade)
-    require_trust(env, env_name, runner.names)
-    names = sorted(runner.names)
-    if not yes and not r.confirm(f"Destroy {', '.join(names)} in {env.name} ({env.region})?"):
-        session.close()
-        return None
-    session.store.acquire("down")
-    try:
-        return run(runner.run), names, env
-    finally:
-        session.store.release()
-        session.close()
+    with Session(env, r.out, verbose=verbose, on_status=on_status) as session:
+        session.load_status()
+        runner = Down(session, list(components or []), cascade)
+        require_trust(env, env_name, runner.names)
+        names = sorted(runner.names)
+        if not yes and not r.confirm(f"Destroy {', '.join(names)} in {env.name} ({env.region})?"):
+            return None
+        session.store.acquire("down")
+        try:
+            return run(runner.run), names, env
+        finally:
+            session.store.release()
 
 
 def unlock(r: Reporter, env_name: str) -> bool:
     """Releases a lock left by a run that died. True when there was one."""
     env = load(r, env_name, check=False, shared=False)
-    session = Session(env, r.out)
-    try:
+    with Session(env, r.out) as session:
         return session.store.force_release()
-    finally:
-        session.close()
 
 
 def sweep(r: Reporter, env_name: str, delete: bool = False, yes: bool = False, hint: str | None = None) -> str:
@@ -247,25 +241,25 @@ def sweep(r: Reporter, env_name: str, delete: bool = False, yes: bool = False, h
         )
     if not targets:
         return "none deletable"
-    session = Session(env, r.out)
-    session.load_status()
-    deployed = session.deployed_components()
-    if deployed:
-        r.out.print(
-            f"[yellow]Status still lists {', '.join(sorted(deployed))} as deployed. 'suse-demo down -e {env_name}' is the clean way: "
-            "deleting here leaves OpenTofu state that still lists these resources.[/yellow]"
-        )
-    account = aws.identity(env)["Account"]
-    if not yes and not r.confirm(f"Delete these {len(targets)} resources from account {account} ({env.region})? This cannot be undone."):
-        session.close()
-        return "declined"
-    session.store.acquire("sweep --delete")
-    sweeper = sweep_mod.Sweeper(aws.session(env), lambda line: r.out.print(line, highlight=False))
-    try:
-        sweeper.run(targets)
-    finally:
-        session.store.release()
-        session.close()
+    with Session(env, r.out) as session:
+        session.load_status()
+        deployed = session.deployed_components()
+        if deployed:
+            r.out.print(
+                f"[yellow]Status still lists {', '.join(sorted(deployed))} as deployed. 'suse-demo down -e {env_name}' is the clean way: "
+                "deleting here leaves OpenTofu state that still lists these resources.[/yellow]"
+            )
+        account = aws.identity(env)["Account"]
+        if not yes and not r.confirm(
+            f"Delete these {len(targets)} resources from account {account} ({env.region})? This cannot be undone."
+        ):
+            return "declined"
+        session.store.acquire("sweep --delete")
+        sweeper = sweep_mod.Sweeper(aws.session(env), lambda line: r.out.print(line, highlight=False))
+        try:
+            sweeper.run(targets)
+        finally:
+            session.store.release()
     r.out.print(f"Deleted {len(sweeper.deleted)} of {len(targets)}.", highlight=False)
     if sweeper.failed:
         r.out.print(f"[red]{len(sweeper.failed)} could not be deleted:[/red]")
@@ -472,10 +466,9 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
             continue
         row = EnvRow(env.name, file, env.region, ", ".join(env.enabled()))
         try:
-            session = Session(env, console)
-            session.load_status()
+            with Session(env, console) as session:
+                session.load_status()
             stages = session.status.get("stages", {})
-            session.close()
             states = Counter(s.get("state") for s in stages.values())
             row.progress = ", ".join(f"{n} {k}" for k, n in states.items()) or "not deployed"
             row.updated = (session.status.get("updated") or "")[:16].replace("T", " ")

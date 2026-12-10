@@ -7,6 +7,7 @@ import hashlib
 import json
 import threading
 import time
+import traceback
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -269,6 +270,12 @@ class Session:
     def close(self) -> None:
         self.tool_log.close()
 
+    def __enter__(self) -> Session:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
 
 # --- up -------------------------------------------------------------------------
 
@@ -336,6 +343,13 @@ class Up:
                 s.say(f"[red]✖[/red] {stage_id:<24} {escape(str(exc))}")
                 if tail := s.tail(log_path):
                     s.say(f"[dim]{escape(tail)}[/dim]")
+                s.say(f"  full log: {log_path}")
+                return "failed"
+            except Exception as exc:  # noqa: BLE001 - anything else still ends the stage as failed, not left running
+                message = f"{type(exc).__name__}: {exc}"
+                log.write(f"ERROR: {escape(message)}\n{traceback.format_exc()}")
+                s.set_status(stage_id, state="failed", finished=_now(), error=message)
+                s.say(f"[red]✖[/red] {stage_id:<24} unexpected error: {escape(message)}")
                 s.say(f"  full log: {log_path}")
                 return "failed"
 
@@ -474,7 +488,6 @@ class Down:
         order = [sid for sid in graphs.teardown_order(self.graph, self.everything) if sid.split(".")[0] in self.names]
         done_teardown: set[str] = set()
         started_components: set[str] = set()
-        ok = True
         for stage_id in order:
             stage = self.graph.nodes[stage_id]
             config = self.env.components[stage.component]
@@ -529,7 +542,7 @@ class Down:
                 s.say(f"[green]✔[/green] {stage_id:<24} destroyed in {_fmt_duration(time.monotonic() - start)}")
         for name in self.names:
             self._clean_work_dir(name)
-        return ok
+        return True
 
     def _teardown(self, config: ComponentConfig, stage: Stage, done: set[str]) -> None:
         if stage.id in done:

@@ -16,6 +16,10 @@ from pathlib import Path
 
 from .errors import DemoError
 
+# Long enough to approve an unlock prompt; short enough that a run (or a TUI
+# worker) does not wait for ever on one nobody sees.
+OP_TIMEOUT = 120
+
 
 class Secret(str):
     def __repr__(self) -> str:
@@ -46,7 +50,10 @@ class SecretResolver:
         if ref.startswith("op://"):
             if not shutil.which("op"):
                 raise DemoError(f"secret {name}: {ref} needs the 1Password CLI (op), which is not installed")
-            result = subprocess.run(["op", "read", "--no-newline", ref], capture_output=True, text=True)
+            try:
+                result = subprocess.run(["op", "read", "--no-newline", ref], capture_output=True, text=True, timeout=OP_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                raise DemoError(f"secret {name}: op read gave no answer in {OP_TIMEOUT}s; is 1Password unlocked?") from None
             if result.returncode != 0:
                 raise DemoError(f"secret {name}: op read failed: {result.stderr.strip()}")
             return result.stdout

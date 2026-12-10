@@ -49,22 +49,30 @@ def collections_path() -> Path:
 
 
 def ensure_collections(base_env: dict[str, str], log) -> None:
-    """Installs the collections the playbooks use into the tool's cache, once."""
+    """Installs the collections the playbooks use into the tool's cache, at the
+    versions requirements.yml pins: once per process, and again when the cache
+    holds other versions (an older install, or a newer tool)."""
     global _collections_checked
     with _collections_lock:
         if _collections_checked:
             return
         requirements = paths.collections_requirements()
-        wanted = {c["name"] for c in (yaml.safe_load(requirements.read_text()) or {}).get("collections", [])}
-        env = dict(base_env, ANSIBLE_COLLECTIONS_PATH=_collections_env(base_env))
+        wanted = {c["name"]: c.get("version") for c in (yaml.safe_load(requirements.read_text()) or {}).get("collections", [])}
+        # Only the tool's cache counts: it comes first on the playbooks' path,
+        # so a version elsewhere (~/.ansible) is not the one that runs.
+        env = dict(base_env, ANSIBLE_COLLECTIONS_PATH=str(collections_path()))
         listed = subprocess.run([_bin("ansible-galaxy"), "collection", "list", "--format", "json"], env=env, capture_output=True, text=True)
-        have: set[str] = set()
+        have: dict[str, str | None] = {}
         if listed.returncode == 0 and listed.stdout.strip():
-            for found in json.loads(listed.stdout).values():
-                have.update(found)
-        if not wanted <= have:
+            for where, found in json.loads(listed.stdout).items():
+                if Path(where).resolve().parent == collections_path().resolve():
+                    have.update({name: (info or {}).get("version") for name, info in found.items()})
+        stale = [n for n, v in wanted.items() if n not in have or (v is not None and have[n] != str(v))]
+        if stale:
+            replacing = any(n in have for n in stale)
             code = proc.run(
-                [_bin("ansible-galaxy"), "collection", "install", "-r", str(requirements), "-p", str(collections_path())],
+                [_bin("ansible-galaxy"), "collection", "install", "-r", str(requirements), "-p", str(collections_path())]
+                + (["--force"] if replacing else []),
                 cwd=paths.home(),
                 env=env,
                 log=log,

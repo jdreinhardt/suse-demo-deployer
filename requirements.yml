@@ -1,6 +1,10 @@
----
-# Collections the component playbooks use. The tool installs them into its
-# cache (~/.cache/suse-demo/collections) on the first ansible stage.
+# Collections the component playbooks use, at exact versions so every machine
+# runs the same ones. The tool installs them into its cache
+# (~/.cache/suse-demo/collections) on the first ansible stage, and again when
+# the cache holds other versions. scripts/bump_collections.py moves the pins
+# and lists the changes that could break the playbooks.
 collections:
   - name: ansible.posix
+    version: 2.2.2
   - name: community.general
+    version: 14.1.0

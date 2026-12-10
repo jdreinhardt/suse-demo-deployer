@@ -54,6 +54,15 @@ def test_a_module_change_reruns_its_stage_and_what_follows(deployed):
     assert up(deployed).ran() == ["toy-net.vpc", "toy-app.prepare", "toy-app.configure"]
 
 
+def test_a_module_change_is_applied_in_the_same_process(deployed):
+    # The TUI is one process across runs: the stage's copy of the module must
+    # be refreshed when the module changes, not kept from the first run.
+    deployed.edit("toy-net/terraform/main.tf", lambda t: t + 'output "edited" {\n  value = "yes"\n}\n')
+    assert up(deployed).ran()[0] == "toy-net.vpc"
+    data = __import__("json").loads(deployed.demo("outputs", "-e", "t1", "--json").output)
+    assert data["toy-net"]["outputs"]["vpc"]["edited"] == "yes"
+
+
 def test_an_unrelated_file_changes_nothing(deployed):
     (deployed.root / "src" / "toy-app" / "NOTES.md").write_text("notes")
     assert up(deployed).ran() == []

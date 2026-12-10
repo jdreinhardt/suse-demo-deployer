@@ -45,6 +45,19 @@ def test_op_references_use_the_cli(tmp_path, monkeypatch):
         SecretResolver({"s": "op://v/i/other"}).get("s")
 
 
+def test_op_that_never_answers_times_out(tmp_path, monkeypatch):
+    import suse_demo.secrets as secrets
+
+    fake = tmp_path / "bin" / "op"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(secrets, "OP_TIMEOUT", 0.5)
+    with pytest.raises(DemoError, match="op read gave no answer in 0.5s; is 1Password unlocked"):
+        SecretResolver({"s": "op://v/i/f"}).get("s")
+
+
 def test_op_without_the_cli(monkeypatch, tmp_path):
     monkeypatch.setenv("PATH", str(tmp_path))
     resolver = SecretResolver({"s": "op://v/i/f"})

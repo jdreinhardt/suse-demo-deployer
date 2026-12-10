@@ -5,7 +5,7 @@ description = "Deploys SUSE demo environments on AWS from one YAML file per envi
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "ansible-core>=2.18",
+    "ansible-core>=2.19",
     "boto3[crt]>=1.40",
     "click>=8.1",
     "jsonschema>=4.23",
