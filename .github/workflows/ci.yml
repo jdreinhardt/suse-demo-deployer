@@ -22,7 +22,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
+      # One uv cache per job: jobs sharing a key race to save it, and the
+      # two test jobs need packages built for different Pythons.
       - uses: astral-sh/setup-uv@v7
+        with:
+          cache-suffix: ${{ github.job }}
       - run: uv venv --python 3.15 && uv pip install -e . --group dev
       - run: .venv/bin/ruff check src tests scripts
       - run: .venv/bin/ruff format --check src tests scripts hatch_build.py
@@ -39,6 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
+        with:
+          cache-suffix: ${{ github.job }}-${{ matrix.python }}
       # The OpenTofu the tool pins, which scripts/bump_tofu.py moves.
       - run: echo "TOFU_VERSION=$(sed -n 's/^PINNED = "\(.*\)"$/\1/p' src/suse_demo/tofu.py)" >> "$GITHUB_ENV"
       - uses: opentofu/setup-opentofu@v2
@@ -59,6 +65,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
+        with:
+          cache-suffix: ${{ github.job }}
       - run: uv build --wheel
       # The bundled files must be exactly the ones git tracks.
       - run: python3 scripts/check_wheel.py dist/*.whl
