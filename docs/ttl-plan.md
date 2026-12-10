@@ -1,7 +1,8 @@
 # Plan: environments that tear themselves down (TTL)
 
-Status: step 1 of the [order of work](#order-of-work) is built (the TTL
-as data, with `local` teardown); steps 2 to 4 are proposed. When it is built, the design below moves into
+Status: steps 1 and 2 of the [order of work](#order-of-work) are built (the
+TTL as data, with `local` teardown; snapshots and `ttl teardown`); steps 3
+and 4 are proposed. When it is built, the design below moves into
 [DESIGN.md](DESIGN.md) and the usage into the [README](../README.md), and
 this file goes.
 
@@ -142,16 +143,28 @@ Nothing in the build is trusted because it sits in the bucket. When the TTL
 is applied, on the user's machine, after `up` has checked that every
 component is trusted:
 
-1. The tool snapshots what a teardown will run, into `<env>/_demo/ttl/`:
-   - **the tool itself**: its package folder and its bundled data
-     (`paths.home()`: components, catalog, `ansible.cfg`), whether it runs
-     from a wheel or a checkout, with the exact versions of its installed
-     dependencies;
+1. The tool snapshots what a teardown will run (`snapshot.py`), into
+   `<env>/_demo/ttl/`:
+   - **the tool itself, as a wheel** built from this install's files and
+     metadata, bundled data included, whether it runs from a wheel or a
+     checkout. A wheel rather than a folder, because the tool reads its
+     version from its installed metadata, and components check it
+     (`requires_tool`);
+   - **`constraints.txt`**: the exact versions of its dependencies installed
+     here, used as pip constraints, so a package another platform does not
+     need is simply ignored;
    - **the environment file**;
-   - **every non-bundled component** as deployed, an archive of the folder
-     `env.lock` records. This covers `path:` components, which AWS cannot
-     reach, and private git repositories, which would otherwise need
-     credentials in the build.
+   - **every non-bundled component** as deployed: an archive of exactly the
+     files its content hash covers, so it unpacks to the content
+     `env.lock` recorded, which the teardown checks. This covers `path:`
+     components, which AWS cannot reach, and private git repositories, which
+     would otherwise need credentials in the build;
+   - **`snapshot.json`**: the environment, the tool's wheel and version, the
+     Python it was built with, and each component's content hash.
+
+   Archives are built the same way every time, so an unchanged environment
+   gives the same hashes. `suse-demo ttl snapshot -e ENV -o DIR`, hidden from
+   `--help`, writes one and prints its manifest.
 2. The sha256 of each file goes into the schedule's input.
 
 The build downloads the snapshot and checks each file against those hashes
@@ -166,20 +179,32 @@ components, the snapshot and hashes are refreshed the same way.
 
 ### The build
 
-1. Install Python packages from the snapshot's dependency list, and OpenTofu
-   the way the tool already does: the pinned version, checksums checked.
-2. Run `suse-demo ttl teardown`, an internal command not listed in `--help`.
-   It:
-   - points `SUSE_DEMO_HOME` at the snapshot's data, and resolves each
-     non-bundled component to its snapshot folder rather than its source;
-   - ignores `aws.profile`: the build's own role is the credential;
-   - checks the expiry in the status. If it was extended or cleared since the
-     schedule fired (a race with `ttl extend`), it stops and does nothing;
-   - waits for the run lock if a run holds it, for up to 30 minutes, then
-     gives up. It never force-releases a lock;
+1. Check the wheel's sha256 against the schedule's input in the buildspec
+   itself, since the tool cannot vouch for itself before it runs; then
+   `pip install` it with `-c constraints.txt`, and let the tool fetch its
+   pinned OpenTofu as it already does, checksums checked.
+2. Run `suse-demo ttl teardown --snapshot DIR` with the hashes in
+   `SUSE_DEMO_TTL_MANIFEST` (or `--manifest`), an internal command hidden
+   from `--help`. It:
+   - checks every file against the hashes, and refuses the lot on one
+     mismatch, a missing file or a path outside the snapshot;
+   - unpacks each component, refusing an archive that would write outside
+     its folder or does not unpack to its deployed content hash, and resolves
+     the component to that folder rather than its source;
+   - ignores `aws.profile`: the build's own role is the credential. It needs
+     no SSH key and consults no `trust.json`;
+   - checks the expiry in the TTL record, before taking the run lock and
+     again after: if it was extended or cleared meanwhile (a race with `ttl
+     extend`), it stops and does nothing;
+   - refuses an environment whose teardown needs secrets or runs a
+     playbook (see below);
+   - waits for the run lock if a run holds it, for up to 30 minutes
+     (`--lock-wait`), then gives up. It never force-releases a lock;
    - runs `down` for the whole environment, with no prompt;
-   - writes the result (done, failed, gave up on the lock) and the log's
-     location into the status.
+   - on success, removes the TTL record, as any full `down` does; when it
+     is refused, fails or gives up, writes that, with the reason, into the
+     record as `last_run`, which `ttl show`, `status` and the TUI report.
+     Where the log is comes with step 3.
 3. The schedule deleted itself when it fired. The shared pieces stay for the
    next environment.
 
@@ -265,7 +290,9 @@ Each step can be merged and used on its own.
    accepted but `validate` says it is not built yet.
 2. **Snapshots and the teardown entry.** Building, hashing and checking
    snapshots; `ttl teardown`; resolving from a snapshot. Tested locally,
-   with no AWS.
+   with no AWS. *Built.* `validate` does not yet apply the refusals below
+   to `teardown: aws`; the teardown itself does, and step 3 adds them to
+   `validate`.
 3. **The AWS side.** `ttl install` and `uninstall`, schedules, the role
    policy, the permission checks, and `up` installing when it can.
 4. **Docs and the live test.** README, DESIGN.md, a decision record for

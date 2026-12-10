@@ -49,6 +49,8 @@ def test_relative_links_resolve(doc):
 def commands(group: click.Group, prefix: str = "") -> set[str]:
     names = set()
     for name, command in group.commands.items():
+        if command.hidden:  # internal, such as what a TTL teardown in AWS runs
+            continue
         if isinstance(command, click.Group):
             names |= commands(command, f"{prefix}{name} ")
         else:

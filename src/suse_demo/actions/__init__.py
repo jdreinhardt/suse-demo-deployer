@@ -58,18 +58,26 @@ SKIP_DIRS = {".terraform", "__pycache__", ".git"}
 SKIP_SUFFIXES = (".tfstate", ".tfstate.backup", ".tfvars", ".tfvars.json", ".pyc")
 
 
+def tree_files(root: Path) -> list[Path]:
+    """The files under root that make up its content, in a fixed order: not
+    generated or local-only ones (state, tfvars, caches)."""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for name in sorted(filenames):
+            if name.endswith(SKIP_SUFFIXES) or name == "terraform.tfvars.example":
+                continue
+            found.append(Path(dirpath) / name)
+    return found
+
+
 def tree_hash(*roots: Path) -> str:
     """Content hash of the files under roots, ignoring generated and local-only files."""
     digest = hashlib.sha256()
     for root in roots:
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-            for name in sorted(filenames):
-                if name.endswith(SKIP_SUFFIXES) or name == "terraform.tfvars.example":
-                    continue
-                path = Path(dirpath) / name
-                digest.update(str(path.relative_to(root)).encode())
-                digest.update(path.read_bytes())
+        for path in tree_files(root):
+            digest.update(str(path.relative_to(root)).encode())
+            digest.update(path.read_bytes())
     return digest.hexdigest()
 
 

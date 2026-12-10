@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import io
 import json
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 
 from rich.console import Console
@@ -23,6 +25,7 @@ from rich.text import Text
 from . import aws, checks, refs, trust
 from . import backend as backend_mod
 from . import hosts as hosts_mod
+from . import snapshot as snapshot_mod
 from . import sweep as sweep_mod
 from . import ttl as ttl_mod
 from .errors import DemoError, ValidationError
@@ -232,12 +235,19 @@ def down(
         session.store.acquire("down")
         try:
             ok = run(runner.run)
-            if ok and not session.status.get("stages") and session.store.load_ttl() is not None:
-                # Nothing is left, so the next up is a first deploy: its ttl: applies afresh.
-                session.store.save_ttl(None)
+            forget_ttl_if_gone(session, ok)
             return ok, names, env
         finally:
             session.store.release()
+
+
+def forget_ttl_if_gone(session: Session, ok: bool) -> bool:
+    """After a down: when nothing is left, removes the TTL record, so the next
+    up is a first deploy and its ttl: applies afresh. True when it was removed."""
+    if ok and not session.status.get("stages") and session.store.load_ttl() is not None:
+        session.store.save_ttl(None)
+        return True
+    return False
 
 
 def unlock(r: Reporter, env_name: str) -> bool:
@@ -555,7 +565,10 @@ def ttl_summary(env: Environment, record: ttl_mod.Record | None) -> str | None:
     if record is not None:
         if not record.active:
             return f"TTL {record.describe()}"
-        return f"TTL {record.describe()}; {ttl_mod.teardown_note(env.name, record.teardown)}"
+        line = f"TTL {record.describe()}; {ttl_mod.teardown_note(env.name, record.teardown)}"
+        if last := record.last_run_text():
+            line += f". Note: {last}"
+        return line
     if env.ttl is not None:
         return f"TTL {env.ttl.after} from the next up; {ttl_mod.teardown_note(env.name, env.ttl.teardown)}"
     return None
@@ -637,3 +650,117 @@ def ttl_down(
         result = down(r, str(row.file), yes=yes, verbose=verbose, run=run)
         outcomes[row.env.name] = "declined" if result is None else ("destroyed" if result[0] else "failed")
     return outcomes
+
+
+def remote_teardown_problems(env: Environment) -> list[str]:
+    """What a teardown away from this machine cannot do for env: read its
+    secrets, or run a playbook, which needs the SSH key only this machine has."""
+    problems = []
+    if secrets := secrets_used_by_terraform(env, teardown=True):
+        problems.append(f"its teardown needs secrets that only this machine can read ({', '.join(sorted(secrets))})")
+    for config in env.components.values():
+        for stage in config.definition.teardown.values():
+            if stage.kind == "ansible":
+                problems.append(f"{stage.id} runs a playbook at teardown, which needs the SSH key")
+    return problems
+
+
+def acquire_waiting(
+    store: backend_mod.StatusStore,
+    command: str,
+    wait: float,
+    poll: float,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict | None:
+    """Takes the run lock, waiting up to wait seconds while another run holds
+    it; never forces it. Returns None once it is taken, or the holder it gave
+    up on."""
+    deadline = clock() + wait
+    vanished = 0
+    while True:
+        try:
+            store.acquire(command)
+            return None
+        except DemoError:
+            holder = store.holder()
+            if holder is None:  # released in between: try again at once, a few times
+                vanished += 1
+                if vanished > 3:
+                    raise
+                continue
+            if clock() >= deadline:
+                return holder
+            sleep(poll)
+
+
+def ttl_teardown(
+    r: Reporter,
+    folder: Path,
+    manifest: dict[str, str],
+    wait: float = 1800,
+    poll: float = 60,
+    at=None,
+    run: Callable[[Callable[[], bool]], bool] = direct,
+    sleep: Callable[[float], None] = time.sleep,
+) -> str:
+    """Tears an expired environment down from a snapshot (see snapshot.py), as
+    a build in AWS does: no trust.json, no SSH key, no AWS profile. Only what
+    the manifest approves runs. Returns destroyed, not expired, no ttl,
+    refused, failed or gave up; the last three are kept in the TTL record for
+    ttl show. Raises SnapshotError when the snapshot is not what was approved."""
+    info = snapshot_mod.verify(folder, manifest)
+    folders = snapshot_mod.unpack(folder, info)
+    env = load_environment(folder / snapshot_mod.ENV_FILE, sources_mode="teardown", snapshot=folders)
+    if env.name != info.get("env"):
+        raise snapshot_mod.SnapshotError(f"the snapshot is for {info.get('env')!r}, but its environment file names {env.name!r}")
+    env.aws.pop("profile", None)  # the machine's own credentials: in AWS, the build's role
+
+    with Session(env, r.out) as session:
+        record = ttl_mod.Record.from_dict(session.store.load_ttl())
+
+        def still_due() -> str | None:
+            if record is None or not record.active:
+                r.out.print(f"{env.name} no longer has a TTL: nothing to do.")
+                return "no ttl"
+            if not record.expired(at):
+                r.out.print(f"{env.name} {record.describe(at)}: nothing to do yet.")
+                return "not expired"
+            return None
+
+        def give_up(result: str, message: str) -> str:
+            r.err.print(f"[red]✖[/red] {escape(env.name)}: teardown {result}: {escape(message)}", highlight=False)
+            if record is not None:
+                session.store.save_ttl(record.with_run(result, message).to_dict())
+            return result
+
+        if outcome := still_due():
+            return outcome
+        if problems := remote_teardown_problems(env):
+            return give_up("refused", "; ".join(problems))
+        if errors := [f.message for f in checks.local(env, set(), key=False) if f.level == "error"]:
+            return give_up("failed", "; ".join(errors))
+        holder = acquire_waiting(session.store, "ttl teardown", wait, poll, sleep)
+        if holder is not None:
+            who = backend_mod.describe_holder(holder) if holder else "a lock that cannot be read"
+            return give_up("gave up", f"the environment stayed locked for {ttl_mod.span(timedelta(seconds=wait))}, by {who}")
+        try:
+            record = ttl_mod.Record.from_dict(session.store.load_ttl())  # it may have been extended or cleared meanwhile
+            if outcome := still_due():
+                return outcome
+            session.load_status()
+            runner = Down(session, [], cascade=False)
+            r.out.print(f"{env.name} {record.describe(at)}: tearing down {', '.join(sorted(runner.names)) or 'nothing'}.", highlight=False)
+            ok = run(runner.run)
+            if forget_ttl_if_gone(session, ok) or (ok and not session.status.get("stages")):
+                return "destroyed"
+            return give_up("failed", "down did not finish; its output above and the stage logs say why")
+        finally:
+            session.store.release()
+
+
+def ttl_snapshot(r: Reporter, env_name: str, dest: Path) -> dict[str, str]:
+    """Writes what a teardown away from this machine would run (see snapshot.py)
+    into dest, and returns its manifest. Components are the code that deployed."""
+    env = load(r, env_name, check=False, sources_mode="teardown")
+    return snapshot_mod.build(env, dest)

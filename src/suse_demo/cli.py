@@ -692,6 +692,43 @@ def ttl_down(env_name: str | None, folder: Path, yes: bool, verbose: bool) -> No
         sys.exit(1)
 
 
+# Internal: what a teardown in AWS runs (docs/ttl-plan.md). Hidden from --help.
+
+
+@ttl.command(name="snapshot", hidden=True)
+@ENV_OPTION
+@click.option("-o", "--out", "dest", required=True, type=click.Path(path_type=Path), help="An empty or new folder")
+def ttl_snapshot(env_name: str, dest: Path) -> None:
+    """Write what a teardown away from here would run, and print its manifest."""
+    click.echo(json.dumps(operations.ttl_snapshot(REPORT, env_name, dest), indent=2, sort_keys=True))
+
+
+@ttl.command(name="teardown", hidden=True)
+@click.option("--snapshot", "folder", required=True, type=click.Path(path_type=Path, file_okay=False, exists=True))
+@click.option(
+    "--manifest",
+    envvar="SUSE_DEMO_TTL_MANIFEST",
+    required=True,
+    help="The approved hashes, as JSON {file: sha256}, or @FILE holding them",
+)
+@click.option("--lock-wait", default="30m", show_default=True, help="How long to wait while another run holds the lock")
+@click.option("-v", "--verbose", is_flag=True, help="Stream tofu output")
+def ttl_teardown(folder: Path, manifest: str, lock_wait: str, verbose: bool) -> None:
+    """Tear an expired environment down from a snapshot, checking it first."""
+    from .model import parse_duration
+
+    try:
+        text = Path(manifest[1:]).read_text() if manifest.startswith("@") else manifest
+        hashes = json.loads(text)
+        wait = parse_duration(lock_wait)
+    except (OSError, ValueError) as exc:
+        raise DemoError(f"--manifest or --lock-wait: {exc}") from None
+    outcome = operations.ttl_teardown(REPORT, folder, hashes, wait=wait, run=_in_worker)
+    console.print(f"Teardown: {outcome}.")
+    if outcome in ("refused", "failed", "gave up"):
+        sys.exit(1)
+
+
 MANAGED_POLICY_LIMIT = 6144  # characters, not counting whitespace
 
 

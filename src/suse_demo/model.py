@@ -429,7 +429,12 @@ def resolve_env_path(name_or_path: str) -> Path:
 
 
 def load_environment(
-    path: Path, check: bool = True, sources_mode: str = "use", refresh: set[str] | None = None, shared: bool = False
+    path: Path,
+    check: bool = True,
+    sources_mode: str = "use",
+    refresh: set[str] | None = None,
+    shared: bool = False,
+    snapshot: dict[str, Path] | None = None,
 ) -> Environment:
     """Loads and validates an environment file and every component it lists.
 
@@ -439,6 +444,9 @@ def load_environment(
     names components whose sources are re-resolved, ignoring the lock
     (suse-demo update). With shared, env.lock is read from the state backend
     first (see sources), which needs AWS credentials for the s3 backend.
+    snapshot gives the folder of every component that is not bundled, unpacked
+    from a TTL teardown's snapshot (see snapshot.py): those are used as they
+    are, never fetched.
     """
     raw = _read_yaml(path)
     if not isinstance(raw, dict):
@@ -463,7 +471,12 @@ def load_environment(
         try:
             spec = sources.parse(name, entry.get("source"), entry.get("sha256"), base_dir)
             mode = "refresh" if refresh is not None and name in refresh else sources_mode
-            resolved = sources.resolve(name, spec, lock, mode, notes, base_dir)
+            if snapshot is not None and spec.kind != "bundled":
+                if name not in snapshot:
+                    raise DemoError(f"components.{name}: not in the teardown's snapshot")
+                resolved = sources.Resolved(spec, snapshot[name], "snapshot")
+            else:
+                resolved = sources.resolve(name, spec, lock, mode, notes, base_dir)
             definition = load_component(name, None if resolved.spec.kind == "bundled" else resolved.folder)
         except ValidationError as exc:
             problems.extend(exc.problems)

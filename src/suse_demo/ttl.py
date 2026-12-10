@@ -69,6 +69,9 @@ class Record:
     applied: datetime
     expires: datetime
     cleared: datetime | None = None
+    # The last teardown away from this machine that did not finish the job:
+    # {"at", "result", "message"}. One that succeeds removes the record.
+    last_run: dict | None = None
 
     @classmethod
     def new(cls, setting: TtlSetting, at: datetime) -> Record:
@@ -85,6 +88,7 @@ class Record:
                 _parse(data["applied"]),
                 _parse(data["expires"]),
                 _parse(data["cleared"]) if data.get("cleared") else None,
+                data.get("last_run") if isinstance(data.get("last_run"), dict) else None,
             )
         except (KeyError, TypeError, ValueError):
             return None
@@ -93,6 +97,8 @@ class Record:
         data = {"after": self.after, "teardown": self.teardown, "applied": _iso(self.applied), "expires": _iso(self.expires)}
         if self.cleared:
             data["cleared"] = _iso(self.cleared)
+        if self.last_run:
+            data["last_run"] = self.last_run
         return data
 
     @property
@@ -127,6 +133,18 @@ class Record:
 
     def cleared_at(self, at: datetime | None = None) -> Record:
         return Record(self.after, self.teardown, self.applied, self.expires, at or now())
+
+    def with_run(self, result: str, message: str, at: datetime | None = None) -> Record:
+        """The record with the outcome of a teardown that did not finish."""
+        run = {"at": _iso(at or now()), "result": result, "message": message}
+        return Record(self.after, self.teardown, self.applied, self.expires, self.cleared, run)
+
+    def last_run_text(self) -> str | None:
+        if not self.last_run:
+            return None
+        at = self.last_run.get("at")
+        moment = when(_parse(at)) if at else "at an unknown time"
+        return f"the teardown at {moment} {self.last_run.get('result', 'failed')}: {self.last_run.get('message', '')}".rstrip(": ")
 
 
 def teardown_note(name: str, teardown: str) -> str:

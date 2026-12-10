@@ -83,9 +83,10 @@ def secrets_needed(env: Environment, only: set[str] | None = None) -> set[str]:
     return {name for config in _chosen(env, only).values() for name in config.definition.secrets}
 
 
-def local(env: Environment, secrets: set[str] | None = None) -> list[Finding]:
+def local(env: Environment, secrets: set[str] | None = None, key: bool = True) -> list[Finding]:
     """Local problems. With secrets, only those secrets are checked; without,
-    those the enabled components need."""
+    those the enabled components need. key False leaves out the SSH key, for
+    a teardown, which runs no playbook."""
     found: list[Finding] = []
     for problem in backend.problems(env):
         found.append(Finding("error", problem))
@@ -110,11 +111,13 @@ def local(env: Environment, secrets: set[str] | None = None) -> list[Finding]:
 
     found.append(_tofu_finding())
 
-    key = Path(env.aws["private_key"]).expanduser()
-    if not key.is_file():
-        found.append(Finding("error", f"aws.private_key: {key} does not exist"))
-    elif key.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
-        found.append(Finding("error", f"aws.private_key: {key} is readable by others; ssh refuses it (chmod 600)"))
+    if not key:
+        return found
+    private_key = Path(env.aws["private_key"]).expanduser()
+    if not private_key.is_file():
+        found.append(Finding("error", f"aws.private_key: {private_key} does not exist"))
+    elif private_key.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        found.append(Finding("error", f"aws.private_key: {private_key} is readable by others; ssh refuses it (chmod 600)"))
     return found
 
 
