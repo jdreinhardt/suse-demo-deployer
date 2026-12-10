@@ -31,8 +31,10 @@ inputs:
     description: MLM server instance type. 4 vCPU / 16 GiB is the documented minimum.
   server.data_disk_size:
     type: int
-    default: 150
-    description: Repository volume in GiB. Every synced product adds tens of GiB.
+    default: 350
+    description: >-
+      Repository volume in GiB. The default products take about 310 GiB; every
+      other synced product adds tens more.
   server.db_disk_size:
     type: int
     optional: true

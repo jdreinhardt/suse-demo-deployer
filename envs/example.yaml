@@ -48,7 +48,7 @@ components:
     clients:                           # keyed by hostname; empty skips the wait and registration
       sles-01: { image: sles-16.0 }
       slem-01: { image: sl-micro-6.1 }
-      al23-arm-01: { image: "al2023:arm64" }
+      al23-01: { image: al2023 }
 
   rancher:
     clusters:

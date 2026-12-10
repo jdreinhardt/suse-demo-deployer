@@ -15,7 +15,7 @@ variable "smlm_host_name" {
 
 variable "data_disk_size" {
   type    = number
-  default = 150
+  default = 350
 }
 
 variable "enable_db_disk" {

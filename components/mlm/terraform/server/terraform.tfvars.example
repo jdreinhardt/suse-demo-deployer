@@ -1,6 +1,6 @@
 # --- Module-specific ---
 mlm_instance_type = "m6a.xlarge"
-data_disk_size    = 150
+data_disk_size    = 350
 enable_db_disk    = true
 db_disk_size      = 50
 

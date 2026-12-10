@@ -51,7 +51,7 @@ def test_dotted_names_become_a_group(catalog):
     assert server.group and server.kind == "object"
     assert [(c.key, c.path, c.kind, c.default) for c in server.children][:2] == [
         ("instance_type", ("server", "instance_type"), "string", "m6a.xlarge"),
-        ("data_disk_size", ("server", "data_disk_size"), "int", 150),
+        ("data_disk_size", ("server", "data_disk_size"), "int", 350),
     ]
     fields = forms.fields_for(mlm.inputs, catalog)
     values = forms.values_from_entry(fields, {})
