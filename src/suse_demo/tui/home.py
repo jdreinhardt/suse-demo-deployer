@@ -66,7 +66,7 @@ class Home(Screen):
         self.title = "suse-demo"
         self.sub_title = f"environments in {self.envs}/"
         table = self.query_one(DataTable)
-        table.add_columns("env", "status", "region", "components", "updated", "lock")
+        table.add_columns("env", "status", "region", "components", "updated", "ttl", "lock")
         self.query_one("#env-detail").border_title = "stages"
         self._enable(None)
         self.action_refresh()
@@ -93,6 +93,7 @@ class Home(Screen):
                 row.region,
                 row.components,
                 row.updated,
+                operations.ttl_text(row),
                 operations.lock_text(row),
                 key=str(row.file),
             )
@@ -125,6 +126,9 @@ class Home(Screen):
             )
             return
         heading = Text.assemble((row.name, "bold"), "  ", self._status(row), (f"  ·  updated {row.updated}" if row.updated else "", "dim"))
+        if row.ttl is not None and row.ttl.active:
+            expired = row.ttl.expired()
+            heading = Text.assemble(heading, "\n", (f"TTL {row.ttl.describe()}", "red" if expired else "dim"))
         if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
             heading = Text.assemble(heading, "\n", (advice, "yellow" if row.lock_alive is not True else "cyan"))
         if not row.stages:

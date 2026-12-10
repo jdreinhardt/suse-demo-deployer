@@ -155,6 +155,10 @@ class Migration:
         # backend that keeps no copy of its own (local) uses that one as is.
         store = self.target.store()
         store.save(self.session.status)
+        if (ttl := self.session.store.load_ttl()) is not None:
+            if self.target.kind != "s3" and ttl.get("teardown") == "aws":
+                ttl = {**ttl, "teardown": "local"}  # a build in AWS cannot read state kept on a laptop
+            store.save_ttl(ttl)
         lock = self.env.lock
         if lock is not None and lock.path.exists():
             store.write_lock(lock.path.read_text())

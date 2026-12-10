@@ -109,3 +109,20 @@ def test_a_stage_with_no_state_is_not_moved(project):
 def test_refused_targets(scripted, args, message):
     scripted.env({"app": {"src": "app"}})
     assert message in scripted.demo("migrate-state", "-e", "t1", *args, "-y", expect=1).output
+
+
+def test_the_ttl_record_goes_with_the_state(scripted):
+    scripted.env({"app": {"src": "app"}}, ttl="8h")
+    scripted.trusted_up()
+    local = json.loads((scripted.build() / "ttl.json").read_text())
+    scripted.demo("migrate-state", "-e", "t1", "--to", "s3", "--config", f"bucket={BUCKET}", "-y")
+    assert json.loads(s3().get_object(Bucket=BUCKET, Key="t1/_demo/ttl.json")["Body"].read()) == local
+
+
+def test_a_ttl_moved_to_local_state_is_torn_down_locally(scripted):
+    scripted.env({"app": {"src": "app"}}, state=S3_STATE, ttl="8h")
+    scripted.trusted_up()
+    assert json.loads(s3().get_object(Bucket=BUCKET, Key="t1/_demo/ttl.json")["Body"].read())["teardown"] == "aws"
+    scripted.demo("migrate-state", "-e", "t1", "--to", "local", "-y")
+    assert json.loads((scripted.build() / "ttl.json").read_text())["teardown"] == "local"
+    assert "the file says" not in scripted.demo("up", "-e", "t1", "--skip-checks").output

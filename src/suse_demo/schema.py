@@ -190,6 +190,9 @@ def component_entry_schema(inputs: dict, name: str) -> dict:
 
 # --- Environment file ---------------------------------------------------------
 
+TTL_PATTERN = r"^(\d+d)?(\d+h)?(\d+m)?(\d+s)?$"
+TTL_RULE = "a duration such as 30m, 8h, 2d or 1d12h"
+
 ENV_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -244,6 +247,24 @@ ENV_SCHEMA: dict[str, Any] = {
             "default": {},
         },
         "components": {"type": "object", "additionalProperties": {"type": ["object", "null"]}},
+        "ttl": {
+            "anyOf": [
+                {"type": "string", "pattern": TTL_PATTERN, "description": TTL_RULE},
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["after"],
+                    "properties": {
+                        "after": {"type": "string", "pattern": TTL_PATTERN, "description": TTL_RULE},
+                        "teardown": {
+                            "enum": ["aws", "local"],
+                            "description": "who tears it down: aws (the default with the s3 backend) or local",
+                        },
+                    },
+                },
+            ],
+            "description": "how long the environment lives from its first up, such as 8h or 2d",
+        },
     },
 }
 

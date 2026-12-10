@@ -90,6 +90,43 @@ class ComponentConfig:
         return self.definition.name
 
 
+@dataclass(frozen=True)
+class TtlSetting:
+    """The environment file's ttl: how long the environment lives, and who
+    tears it down when that runs out (see ttl.py)."""
+
+    after: str  # as written: 8h, 2d
+    seconds: int
+    teardown: str  # aws or local
+
+
+TEARDOWNS = ("aws", "local")
+
+
+def _ttl_setting(raw: dict, problems: list[str]) -> TtlSetting | None:
+    """The ttl key in either form (8h, or {after: 8h, teardown: local}), with
+    teardown defaulting from the state backend: a build in AWS cannot read
+    state kept on a laptop."""
+    value = raw.get("ttl")
+    if value is None:
+        return None
+    entry = {"after": value} if isinstance(value, str) else dict(value)
+    backend = (raw.get("state") or {}).get("backend", "s3")
+    teardown = entry.get("teardown") or ("aws" if backend == "s3" else "local")
+    if teardown == "aws" and backend != "s3":
+        problems.append(f"ttl.teardown: aws needs the s3 state backend, since the teardown runs in AWS; this environment's is {backend}")
+        return None
+    try:
+        seconds = int(parse_duration(entry["after"]))
+    except ValueError as exc:
+        problems.append(f"ttl: {exc}")
+        return None
+    if seconds < 60:
+        problems.append("ttl: an environment needs to live at least a minute")
+        return None
+    return TtlSetting(str(entry["after"]).strip(), seconds, teardown)
+
+
 @dataclass
 class Environment:
     file: Path
@@ -104,6 +141,7 @@ class Environment:
     paths: paths.EnvPaths
     lock: sources.Lock | None = None
     notes: list[str] = field(default_factory=list)  # things worth saying once the environment is loaded
+    ttl: TtlSetting | None = None  # how long it lives, if the file says
 
     @property
     def region(self) -> str:
@@ -131,15 +169,15 @@ class Environment:
 
 # --- Durations and versions ---------------------------------------------------
 
-_DURATION = re.compile(r"^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
+_DURATION = re.compile(r"^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$")
 
 
 def parse_duration(text: str) -> float:
     match = _DURATION.match(str(text).strip())
     if not match or not any(match.groups()):
-        raise ValueError(f"{text!r} is not a duration such as 30s, 2m, 4h or 1h30m")
-    hours, minutes, seconds = (int(g or 0) for g in match.groups())
-    return hours * 3600 + minutes * 60 + seconds
+        raise ValueError(f"{text!r} is not a duration such as 30s, 2m, 4h, 1h30m or 2d")
+    days, hours, minutes, seconds = (int(g or 0) for g in match.groups())
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
 
 
 def _version_tuple(text: str) -> tuple[int, ...]:
@@ -469,6 +507,7 @@ def load_environment(
             if secret not in raw["secrets"]:
                 problems.append(f"components.{name}: needs secret {secret!r}; add it under secrets: as env:NAME, op://... or file:path")
 
+    ttl = _ttl_setting(raw, problems)
     schema.check_or_raise(problems)
     env = Environment(
         file=path,
@@ -483,6 +522,7 @@ def load_environment(
         paths=env_paths,
         lock=lock,
         notes=notes,
+        ttl=ttl,
     )
     lock.save(remote=False)  # the backend's copy is written by up and update, under the environment lock
     if check:

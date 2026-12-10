@@ -9,6 +9,7 @@ DemoError, ValidationError or KeyboardInterrupt.
 
 from __future__ import annotations
 
+import io
 import json
 from collections import Counter
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from . import aws, checks, refs, trust
 from . import backend as backend_mod
 from . import hosts as hosts_mod
 from . import sweep as sweep_mod
+from . import ttl as ttl_mod
 from .errors import DemoError, ValidationError
 from .model import Environment, load_environment, resolve_env_path
 from .runner import Down, Session, Up
@@ -135,9 +137,39 @@ def validate(r: Reporter, env_name: str, offline: bool = False, principal: str |
     enabled = list(env.enabled())
     r.out.print(f"[green]✔[/green] {env.file}: schema, references and stage graph ({', '.join(enabled)})")
     findings = checks.sources(env, env_name) + checks.local(env) + ([] if offline else checks.remote(env, principal=principal))
+    findings += ttl_findings(env, offline)
     for finding in findings:
         r.out.print(f"{ICONS[finding.level]} {escape(finding.message)}", highlight=False)
     return not any(f.level == "error" for f in findings)
+
+
+def ttl_findings(env: Environment, offline: bool) -> list[checks.Finding]:
+    """validate's lines on the TTL: what the next up would do with it, from the
+    record in the state backend (which --offline does not read)."""
+    if offline:
+        if env.ttl is None:
+            return []
+        return [
+            checks.Finding("ok", f"ttl: {env.ttl.after} (teardown: {env.ttl.teardown}); its record was not read (--offline)"),
+            checks.Finding("warn", ttl_mod.teardown_note(env.name, env.ttl.teardown)),
+        ]
+    try:
+        record = ttl_mod.Record.from_dict(backend_mod.Backend(env).store().load_ttl())
+    except Exception as exc:  # noqa: BLE001 - reported, like the other remote checks
+        return [checks.Finding("warn", f"the TTL record could not be read ({type(exc).__name__}: {exc})")] if env.ttl else []
+    return ttl_mod.review(env, record, applying=False)[2]
+
+
+def apply_ttl(r: Reporter, env: Environment, session: Session) -> None:
+    """Applies the file's ttl: if the environment has no TTL record yet, and
+    says what the record holds; see ttl.py for the rules. Before any stage
+    runs, so a deploy that fails halfway still has its expiry."""
+    record = ttl_mod.Record.from_dict(session.store.load_ttl())
+    after, changed, findings = ttl_mod.review(env, record)
+    if changed:
+        session.store.save_ttl(after.to_dict() if after else None)
+    for finding in findings:
+        r.out.print(f"{ICONS[finding.level]} {escape(finding.message)}", highlight=False)
 
 
 StatusHook = Callable[[str, dict | None], None]
@@ -166,6 +198,7 @@ def up(
             r.out.print(f"[dim]{note}[/dim]")
         session.store.acquire("up")
         try:
+            apply_ttl(r, env, session)
             record_deployed(r, env, running)
             session.load_status()
             return runner.run(), env
@@ -198,7 +231,11 @@ def down(
             return None
         session.store.acquire("down")
         try:
-            return run(runner.run), names, env
+            ok = run(runner.run)
+            if ok and not session.status.get("stages") and session.store.load_ttl() is not None:
+                # Nothing is left, so the next up is a first deploy: its ttl: applies afresh.
+                session.store.save_ttl(None)
+            return ok, names, env
         finally:
             session.store.release()
 
@@ -380,6 +417,8 @@ class EnvRow:
     cached: bool = False  # the progress is this machine's last copy
     lock: dict | None = None  # who holds the run lock: None when nobody does, {} when it cannot be read
     lock_alive: bool | None = None  # whether that run is still going; None when this machine cannot tell
+    ttl: ttl_mod.Record | None = None  # its TTL record, if it has one
+    ttl_setting: str = ""  # the file's ttl:, as written
 
     @property
     def run_died(self) -> bool:
@@ -464,10 +503,11 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
         except DemoError as exc:
             rows.append(EnvRow("?", file, error=str(exc).splitlines()[0][:60]))
             continue
-        row = EnvRow(env.name, file, env.region, ", ".join(env.enabled()))
+        row = EnvRow(env.name, file, env.region, ", ".join(env.enabled()), ttl_setting=env.ttl.after if env.ttl else "")
         try:
             with Session(env, console) as session:
                 session.load_status()
+                row.ttl = ttl_mod.Record.from_dict(session.store.load_ttl())
             stages = session.status.get("stages", {})
             states = Counter(s.get("state") for s in stages.values())
             row.progress = ", ".join(f"{n} {k}" for k, n in states.items()) or "not deployed"
@@ -480,6 +520,7 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
             row.lock_alive = backend_mod.run_alive(row.lock) if row.lock else None
         except Exception as exc:  # noqa: BLE001 - one unreadable status should not hide the others
             status = cached_status(env)
+            row.ttl = ttl_mod.Record.from_dict(backend_mod.cached_ttl(env.paths.ttl))
             if status and status.get("stages"):
                 states = Counter(s.get("state") for s in status["stages"].values())
                 row.progress = ", ".join(f"{n} {k}" for k, n in states.items()) + " (cached)"
@@ -494,3 +535,105 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
                 pass
         rows.append(row)
     return rows
+
+
+# --- TTL ----------------------------------------------------------------------------
+
+
+def ttl_text(row: EnvRow) -> Text:
+    """The TTL column of suse-demo list and the TUI's home: in 3h12m, expired, or
+    the file's ttl: for an environment it has not been applied to yet."""
+    if row.ttl is not None:
+        if not row.ttl.active:
+            return Text("cleared", style="dim")
+        return Text(row.ttl.short(), style="red" if row.ttl.expired() else "")
+    return Text(f"{row.ttl_setting} from up", style="dim") if row.ttl_setting else Text("")
+
+
+def ttl_summary(env: Environment, record: ttl_mod.Record | None) -> str | None:
+    """A line on the environment's TTL for status and the TUI, or None without one."""
+    if record is not None:
+        if not record.active:
+            return f"TTL {record.describe()}"
+        return f"TTL {record.describe()}; {ttl_mod.teardown_note(env.name, record.teardown)}"
+    if env.ttl is not None:
+        return f"TTL {env.ttl.after} from the next up; {ttl_mod.teardown_note(env.name, env.ttl.teardown)}"
+    return None
+
+
+@dataclass
+class TtlRow:
+    file: Path
+    env: Environment | None = None
+    record: ttl_mod.Record | None = None
+    error: str | None = None  # the file does not load, or its record cannot be read
+
+
+def ttl_rows(folder: Path, env_name: str | None = None) -> list[TtlRow]:
+    """Each environment in folder (or just env_name) with its TTL record. With
+    env_name a problem is raised; across a folder it is kept in the row."""
+    files = [resolve_env_path(env_name)] if env_name else sorted(folder.glob("*.yaml"))
+    rows = []
+    for file in files:
+        row = TtlRow(file)
+        try:
+            row.env = load_environment(file, check=False)
+            with Session(row.env, Console(file=io.StringIO())) as session:
+                row.record = ttl_mod.Record.from_dict(session.store.load_ttl())
+        except Exception as exc:  # noqa: BLE001 - one environment failing should not hide the others
+            if env_name:
+                raise
+            row.error = str(exc).splitlines()[0][:80] if isinstance(exc, DemoError) else f"{type(exc).__name__}: {exc}"[:80]
+        rows.append(row)
+    return rows
+
+
+def ttl_extend(r: Reporter, env_name: str, duration: str) -> tuple[Environment, ttl_mod.Record]:
+    """Moves the expiry later by duration (from now, if it has passed)."""
+    from .model import parse_duration
+
+    try:
+        seconds = int(parse_duration(duration))
+    except ValueError as exc:
+        raise DemoError(str(exc)) from None
+    env = load(r, env_name, check=False, shared=False)
+    with Session(env, r.out) as session:
+        record = ttl_mod.Record.from_dict(session.store.load_ttl())
+        if record is None or not record.active:
+            raise DemoError(f"{env.name} has no TTL to extend. Add ttl: to {env.file} and run 'suse-demo up -e {env_name}' to give it one.")
+        record = record.extended(seconds)
+        session.store.save_ttl(record.to_dict())
+    return env, record
+
+
+def ttl_clear(r: Reporter, env_name: str) -> tuple[Environment, ttl_mod.Record | None]:
+    """Removes the expiry, remembering it was cleared (see ttl.py). Returns the
+    cleared record, or None when there was no TTL."""
+    env = load(r, env_name, check=False, shared=False)
+    with Session(env, r.out) as session:
+        record = ttl_mod.Record.from_dict(session.store.load_ttl())
+        if record is None or not record.active:
+            return env, None
+        record = record.cleared_at()
+        session.store.save_ttl(record.to_dict())
+    return env, record
+
+
+def ttl_down(
+    r: Reporter,
+    folder: Path,
+    env_name: str | None = None,
+    yes: bool = False,
+    verbose: bool = False,
+    run: Callable[[Callable[[], bool]], bool] = direct,
+) -> dict[str, str]:
+    """Takes down each environment in folder (or env_name) whose TTL has run
+    out. Returns what came of each expired one: destroyed, failed or declined."""
+    outcomes: dict[str, str] = {}
+    for row in ttl_rows(folder, env_name):
+        if row.env is None or row.record is None or not row.record.expired():
+            continue
+        r.out.print(f"[bold]{escape(row.env.name)}[/bold] {escape(row.record.describe())}: taking it down.", highlight=False)
+        result = down(r, str(row.file), yes=yes, verbose=verbose, run=run)
+        outcomes[row.env.name] = "declined" if result is None else ("destroyed" if result[0] else "failed")
+    return outcomes

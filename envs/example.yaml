@@ -23,6 +23,8 @@ tags:                                  # added to every resource, beside demo:en
   Project: Demo
   Owner: you
 
+# ttl: 8h                             # destroy it 8 hours after the first up (see 'suse-demo ttl')
+
 network:
   domain: example.demo                 # private Route53 zone
   admin_cidrs: [203.0.113.4/32]        # who may SSH in and reach the UIs

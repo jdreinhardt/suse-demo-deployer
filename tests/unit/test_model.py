@@ -13,12 +13,15 @@ REPO = Path(__file__).resolve().parents[2]
 # --- Durations and versions ----------------------------------------------------
 
 
-@pytest.mark.parametrize(("text", "seconds"), [("30s", 30), ("2m", 120), ("6h", 21600), ("1h30m", 5400), ("1h2m3s", 3723), (" 5m ", 300)])
+@pytest.mark.parametrize(
+    ("text", "seconds"),
+    [("30s", 30), ("2m", 120), ("6h", 21600), ("1h30m", 5400), ("1h2m3s", 3723), (" 5m ", 300), ("2d", 172800), ("1d12h", 129600)],
+)
 def test_parse_duration(text, seconds):
     assert parse_duration(text) == seconds
 
 
-@pytest.mark.parametrize("text", ["", "5", "5 m", "1d", "m", "30m1h"])
+@pytest.mark.parametrize("text", ["", "5", "5 m", "1w", "m", "30m1h", "1h2d"])
 def test_parse_duration_refuses(text):
     with pytest.raises(ValueError, match="is not a duration"):
         parse_duration(text)

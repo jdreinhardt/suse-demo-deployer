@@ -1133,7 +1133,9 @@ stay CLI-only; the dashboard names them.
 - **Cost estimate** in `suse-demo plan`, from instance counts, types and the PAYG
   licence charge.
 - **Automatic teardown** after a set time (a `ttl` in the environment file)
-  for environments left running after an event.
+  for environments left running after an event: see
+  [ttl-plan.md](ttl-plan.md). The TTL itself and `suse-demo ttl` are built;
+  the teardown in AWS is not.
 - **Other cloud providers.** The image catalog is already shaped for it:
   fields true of the OS sit beside a `sources` block keyed by provider (see
   [catalog/README.md](../catalog/README.md)), so a new cloud adds entries

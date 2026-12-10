@@ -92,6 +92,7 @@ class EnvPaths:
         self.root = build_root(env_file) / name
         self.logs = self.root / "logs"
         self.status = self.root / "status.json"
+        self.ttl = self.root / "ttl.json"
         self.lock = self.root / "lock"
         self.local_state = self.root / "state"
 

@@ -24,7 +24,8 @@ from textual.screen import Screen
 from textual.widgets import Button, Checkbox, DataTable, Footer, Header, RichLog, Select, Static, TabbedContent, TabPane, TextArea
 
 from .. import operations, proc, trust
-from ..backend import run_alive
+from .. import ttl as ttl_mod
+from ..backend import cached_ttl, run_alive
 from ..errors import DemoError, ValidationError
 from ..model import Environment, load_environment, resolve_env_path
 from ..runner import Session
@@ -122,12 +123,14 @@ class EnvironmentScreen(Screen):
         outputs: dict = {}
         lock: dict | None = None
         lock_read = False
+        record = None
         if reachable:
             session = None
             try:
                 session = Session(env, quiet)
                 session.load_status()
                 status = session.status
+                record = ttl_mod.Record.from_dict(session.store.load_ttl())
                 try:
                     lock = session.store.holder()
                 except Exception:  # noqa: BLE001 - unreadable: said as such, not raised
@@ -145,6 +148,8 @@ class EnvironmentScreen(Screen):
             finally:
                 if session is not None:
                     session.close()
+        if record is None and not reachable:
+            record = ttl_mod.Record.from_dict(cached_ttl(env.paths.ttl))
         if status is None:
             status = operations.cached_status(env)
             if status is not None:
@@ -165,7 +170,7 @@ class EnvironmentScreen(Screen):
             alive = run_alive(lock) if lock else None
             died = any(row.state == "running" for row in rows) and (lock is None or alive is False)
             advice = operations.lock_advice(lock, alive, died)
-        bridge.deliver(self, self.show, env, rows, outputs, notes, advice)
+        bridge.deliver(self, self.show, env, rows, outputs, notes, advice, operations.ttl_summary(env, record) or "")
 
     def show_problem(self, message: str) -> None:
         self.query_one("#env-summary", Static).update(f"[red]{escape(message)}[/red]")
@@ -175,7 +180,13 @@ class EnvironmentScreen(Screen):
             pass
 
     def show(
-        self, env: Environment, rows: list[operations.StageRow], outputs: dict, notes: list[str] | None = None, lock_advice: str = ""
+        self,
+        env: Environment,
+        rows: list[operations.StageRow],
+        outputs: dict,
+        notes: list[str] | None = None,
+        lock_advice: str = "",
+        ttl_line: str = "",
     ) -> None:
         self.env = env
         self.title = f"suse-demo · {env.name}"
@@ -191,6 +202,7 @@ class EnvironmentScreen(Screen):
             notes.append(lock_advice)
         self.query_one("#env-summary", Static).update(
             f"[b]{escape(env.name)}[/b] in {escape(env.region)} · components: {escape(', '.join(env.enabled()))}{off} · state: {escape(where)}\n"
+            + (f"[dim]{escape(ttl_line)}[/dim]\n" if ttl_line else "")
             + (f"[yellow]{escape(' '.join(notes))}[/yellow]" if notes else f"[dim]{escape(CLI_ONLY)}[/dim]")
         )
         if not self.running:  # Down only when something may be up; unknown progress counts

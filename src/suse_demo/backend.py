@@ -141,6 +141,15 @@ def shared_lock(raw: dict) -> SharedLock | None:
     return SharedLock(s3, config["bucket"], raw["name"])
 
 
+def cached_ttl(path: Path) -> dict | None:
+    """The TTL record in .build/<env>/ttl.json: the record itself for the local
+    backend, this machine's last copy for s3."""
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+
+
 class StatusStore:
     """Stage progress. The authoritative copy is beside the state; .build/<env>/status.json is a cache."""
 
@@ -167,6 +176,26 @@ class StatusStore:
 
     def save(self, data: dict) -> None:
         raise NotImplementedError
+
+    # The TTL record (ttl.py) is kept apart from the status: a run rewrites
+    # status.json whole each time a stage moves, which would undo a ttl extend
+    # made while it runs.
+
+    def load_ttl(self) -> dict | None:
+        raise NotImplementedError
+
+    def save_ttl(self, data: dict | None) -> None:
+        """Stores the TTL record, or removes it with None."""
+        raise NotImplementedError
+
+    def _ttl_cache_write(self, data: dict | None) -> None:
+        if data is None:
+            self.env.paths.ttl.unlink(missing_ok=True)
+            return
+        self.env.paths.ensure(self.env.paths.root)
+        tmp = self.env.paths.ttl.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
+        tmp.replace(self.env.paths.ttl)
 
     def acquire(self, command: str) -> None:
         raise NotImplementedError
@@ -222,6 +251,12 @@ class LocalStore(StatusStore):
     def save(self, data: dict) -> None:
         self._cache_write(data)
 
+    def load_ttl(self) -> dict | None:
+        return cached_ttl(self.env.paths.ttl)
+
+    def save_ttl(self, data: dict | None) -> None:
+        self._ttl_cache_write(data)
+
     def acquire(self, command: str) -> None:
         lock = self.env.paths.lock
         self.env.paths.ensure(lock.parent)
@@ -267,6 +302,7 @@ class S3Store(StatusStore):
         self.bucket = bucket
         self.s3 = aws.session(env).client("s3", region_name=region)
         self.status_key = f"{env.name}/_demo/status.json"
+        self.ttl_key = f"{env.name}/_demo/ttl.json"
         self.lock_key = f"{env.name}/_demo/lock"
         self.shared_lock = SharedLock(self.s3, bucket, env.name)
 
@@ -289,6 +325,24 @@ class S3Store(StatusStore):
             ContentType="application/json",
         )
         self._cache_write(data)
+
+    def load_ttl(self) -> dict | None:
+        try:
+            data = json.loads(self.s3.get_object(Bucket=self.bucket, Key=self.ttl_key)["Body"].read())
+        except ClientError as exc:
+            if aws.error_code(exc) not in ("NoSuchKey", "NoSuchBucket", "404"):
+                raise
+            data = None
+        self._ttl_cache_write(data)
+        return data
+
+    def save_ttl(self, data: dict | None) -> None:
+        if data is None:
+            self.s3.delete_object(Bucket=self.bucket, Key=self.ttl_key)
+        else:
+            body = json.dumps(data, indent=2, sort_keys=True).encode()
+            self.s3.put_object(Bucket=self.bucket, Key=self.ttl_key, Body=body, ContentType="application/json")
+        self._ttl_cache_write(data)
 
     def acquire(self, command: str) -> None:
         holder = self._holder(command)

@@ -62,6 +62,31 @@ lists what it deleted, which is why `down` comes first.
 
 The S3 state bucket is kept; delete it yourself if you no longer need it.
 
+### Give an environment a lifetime
+
+For a demo that might be left running after the event, give the environment
+file a `ttl:`:
+
+```yaml
+ttl: 8h                      # or 30m, 2d, 1d12h
+```
+
+The first `up` sets the expiry: when it started, plus the TTL. Later runs of
+`up` keep it, even if the file's `ttl:` changes; they warn about the change
+instead. Adding `ttl:` to a deployed environment and running `up` gives it an
+expiry from then. `suse-demo ttl extend -e <name> 4h` moves the expiry later,
+`suse-demo ttl clear -e <name>` removes it, and `suse-demo ttl show` lists
+every environment's. A full `down` forgets the expiry, so the next deploy sets
+a new one.
+
+`suse-demo ttl down` destroys every environment in `envs/` that has expired,
+asking first unless given `-y`. Nothing runs it for you yet: run it yourself,
+or from a scheduler of your own. A teardown that runs in AWS by itself at
+expiry, for environments with S3 state, is planned: see
+[docs/ttl-plan.md](docs/ttl-plan.md). Until it is built, an environment
+whose `ttl:` asks for it (`teardown: aws`, the default with S3 state) is
+treated like `teardown: local`, and `up` and `validate` say so.
+
 ## Prerequisites
 
 - **Python 3.11 or later** and [uv](https://docs.astral.sh/uv/) (or pipx).
@@ -238,6 +263,10 @@ suse-demo component check-permissions       compare the AWS calls each stage mad
               [--since WHEN] [--user NAME]
 suse-demo sweep -e ENV                      AWS resources still tagged with the env
               [--delete] [-y]               --delete removes them, after asking
+suse-demo ttl show [-e ENV]                 when environments expire, and who tears them down
+suse-demo ttl extend -e ENV DURATION        move an expiry later: 30m, 4h, 2d
+suse-demo ttl clear -e ENV                  remove an expiry
+suse-demo ttl down [-e ENV] [-y]            take down every environment that has expired
 suse-demo list                              every environment in envs/
 suse-demo unlock -e ENV                     release a lock left by a run that died
 suse-demo ui                                the TUI: environments, runs you can watch

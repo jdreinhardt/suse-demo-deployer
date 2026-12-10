@@ -18,6 +18,7 @@ from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+from rich.text import Text
 
 from . import __version__, aws, graph, migrate, operations, paths, proc, trust
 from . import backend as backend_mod
@@ -25,6 +26,7 @@ from . import hosts as hosts_mod
 from . import permissions as permissions_mod
 from . import schema as schema_mod
 from . import sources as sources_mod
+from . import ttl as ttl_mod
 from .errors import DemoError, ValidationError
 from .model import Environment, load_component, suggestion_problems
 from .runner import Session, plan, show_graph
@@ -159,6 +161,10 @@ def status(env_name: str) -> None:
     env = _load(env_name, check=False)
     with Session(env, console) as session:
         session.load_status()
+        record = ttl_mod.Record.from_dict(session.store.load_ttl())
+    if line := operations.ttl_summary(env, record):
+        style = "red" if record is not None and record.expired() else "dim"
+        console.print(f"[{style}]{escape(line)}[/{style}]", highlight=False)
     table = Table(box=None, pad_edge=False)
     for column in ("stage", "state", "finished", "took", "note"):
         table.add_column(column)
@@ -576,16 +582,114 @@ def list_cmd(folder: Path) -> None:
         console.print(f"No environment files in {folder}/.")
         return
     locks = any(row.lock is not None for row in rows)
+    ttls = any(row.ttl is not None or row.ttl_setting for row in rows)
     table = Table(box=None, pad_edge=False)
-    for column in ("env", "file", "region", "components", "status", "updated") + (("lock",) if locks else ()):
+    for column in ("env", "file", "region", "components", "status", "updated") + (("ttl",) if ttls else ()) + (("lock",) if locks else ()):
         table.add_column(column)
     for row in rows:
         cells = [row.name, str(row.file), row.region, row.components, operations.status_text(row), row.updated]
-        table.add_row(*cells, *([operations.lock_text(row)] if locks else []))
+        table.add_row(*cells, *([operations.ttl_text(row)] if ttls else []), *([operations.lock_text(row)] if locks else []))
     console.print(table)
     for row in rows:
         if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
             console.print(f"[yellow]{escape(row.name)}:[/yellow] {escape(advice)}", highlight=False)
+
+
+@cli.group()
+def ttl() -> None:
+    """How long environments live: see, extend or clear a TTL; take down expired ones.
+
+    An environment file's ttl: (such as 8h or 2d) is applied by its first up.
+    After that, changing the file does not change the expiry: these commands
+    do."""
+
+
+@ttl.command(name="show")
+@click.option("-e", "--env", "env_name", metavar="ENV", help="One environment; every one in --dir without it")
+@click.option("--dir", "folder", default="envs", show_default=True, type=click.Path(path_type=Path))
+def ttl_show(env_name: str | None, folder: Path) -> None:
+    """Show when environments expire, and who tears them down."""
+    rows = operations.ttl_rows(folder, env_name)
+    if env_name:
+        row = rows[0]
+        console.print(escape(operations.ttl_summary(row.env, row.record) or f"{row.env.name} has no TTL."), highlight=False)
+        if row.record is not None:
+            console.print(
+                f"[dim]Set from ttl: {escape(row.record.after)} (teardown: {row.record.teardown}) on {ttl_mod.when(row.record.applied)}.[/dim]",
+                highlight=False,
+            )
+        return
+    if not rows:
+        console.print(f"No environment files in {folder}/.")
+        return
+    table = Table(box=None, pad_edge=False)
+    for column in ("env", "ttl", "expires", "left", "teardown"):
+        table.add_column(column)
+    for row in rows:
+        if row.env is None:
+            table.add_row(row.file.name, "", Text(row.error or "", style="red"), "", "")
+            continue
+        record = row.record
+        if record is None:
+            setting = row.env.ttl
+            table.add_row(
+                row.env.name,
+                setting.after if setting else "",
+                "from the next up" if setting else "",
+                "",
+                setting.teardown if setting else "",
+            )
+            continue
+        expires = (
+            Text("cleared", style="dim")
+            if not record.active
+            else Text(ttl_mod.when(record.expires), style="red" if record.expired() else "")
+        )
+        left = record.short() if record.active and not record.expired() else ""
+        table.add_row(row.env.name, record.after, expires, left, record.teardown)
+    console.print(table)
+
+
+@ttl.command(name="extend")
+@ENV_OPTION
+@click.argument("duration")
+def ttl_extend(env_name: str, duration: str) -> None:
+    """Move the expiry later by DURATION (30m, 4h, 2d), from now if it has passed."""
+    env, record = operations.ttl_extend(REPORT, env_name, duration)
+    console.print(f"{env.name} now {escape(record.describe())}.", highlight=False)
+
+
+@ttl.command(name="clear")
+@ENV_OPTION
+def ttl_clear(env_name: str) -> None:
+    """Remove the expiry: the environment runs until it is taken down."""
+    env, record = operations.ttl_clear(REPORT, env_name)
+    if record is None:
+        console.print(f"{env.name} has no TTL.")
+        return
+    console.print(f"{env.name} no longer expires. The file's ttl: is not applied again while it stays in the file.")
+
+
+@ttl.command(name="down")
+@click.option("-e", "--env", "env_name", metavar="ENV", help="Only this environment, if it has expired")
+@click.option("--dir", "folder", default="envs", show_default=True, type=click.Path(path_type=Path))
+@click.option("-y", "--yes", is_flag=True, help="Do not ask before destroying each one")
+@click.option("-v", "--verbose", is_flag=True, help="Stream tofu and ansible output")
+def ttl_down(env_name: str | None, folder: Path, yes: bool, verbose: bool) -> None:
+    """Take down every environment whose TTL has run out (or ENV, if it has)."""
+    try:
+        outcomes = operations.ttl_down(REPORT, folder, env_name, yes, verbose, run=_in_worker)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    if not outcomes:
+        what = f"{env_name} has no TTL that has run out" if env_name else f"no environment in {folder}/ has expired"
+        console.print(f"Nothing to do: {what}.")
+        return
+    for name, outcome in outcomes.items():
+        style = {"destroyed": "green", "failed": "red"}.get(outcome, "yellow")
+        console.print(f"[{style}]{escape(name)}: {outcome}[/{style}]", highlight=False)
+    if "failed" in outcomes.values():
+        sys.exit(1)
 
 
 MANAGED_POLICY_LIMIT = 6144  # characters, not counting whitespace
