@@ -226,13 +226,34 @@ _EC2_LIVE_CHECKS = {
     "vpc": ("describe_vpcs", "vpc-id", "Vpcs", "VpcId", None, set()),
     "subnet": ("describe_subnets", "subnet-id", "Subnets", "SubnetId", None, set()),
     "security-group": ("describe_security_groups", "group-id", "SecurityGroups", "GroupId", None, set()),
-    "security-group-rule": ("describe_security_group_rules", "security-group-rule-id", "SecurityGroupRules", "SecurityGroupRuleId", None, set()),
+    "security-group-rule": (
+        "describe_security_group_rules",
+        "security-group-rule-id",
+        "SecurityGroupRules",
+        "SecurityGroupRuleId",
+        None,
+        set(),
+    ),
     "route-table": ("describe_route_tables", "route-table-id", "RouteTables", "RouteTableId", None, set()),
     "internet-gateway": ("describe_internet_gateways", "internet-gateway-id", "InternetGateways", "InternetGatewayId", None, set()),
-    "vpc-endpoint": ("describe_vpc_endpoints", "vpc-endpoint-id", "VpcEndpoints", "VpcEndpointId", ("State",), {"deleted", "deleting", "Deleted", "Deleting"}),
+    "vpc-endpoint": (
+        "describe_vpc_endpoints",
+        "vpc-endpoint-id",
+        "VpcEndpoints",
+        "VpcEndpointId",
+        ("State",),
+        {"deleted", "deleting", "Deleted", "Deleting"},
+    ),
     "elastic-ip": ("describe_addresses", "allocation-id", "Addresses", "AllocationId", None, set()),
     "network-interface": ("describe_network_interfaces", "network-interface-id", "NetworkInterfaces", "NetworkInterfaceId", None, set()),
-    "prefix-list": ("describe_managed_prefix_lists", "prefix-list-id", "PrefixLists", "PrefixListId", ("State",), {"delete-complete", "delete-in-progress"}),
+    "prefix-list": (
+        "describe_managed_prefix_lists",
+        "prefix-list-id",
+        "PrefixLists",
+        "PrefixListId",
+        ("State",),
+        {"delete-complete", "delete-in-progress"},
+    ),
 }
 
 

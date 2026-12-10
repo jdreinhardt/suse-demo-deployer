@@ -244,7 +244,9 @@ def outputs(env_name: str, components: tuple[str, ...], show_all: bool, as_json:
 @click.option("-y", "--yes", is_flag=True, help="With --delete: do not ask for confirmation")
 def sweep(env_name: str, delete: bool, yes: bool) -> None:
     """List AWS resources still tagged demo:env=<name>; --delete removes them."""
-    result = operations.sweep(REPORT, env_name, delete=delete, yes=yes, hint=f"'suse-demo sweep -e {env_name} --delete' deletes them, after asking.")
+    result = operations.sweep(
+        REPORT, env_name, delete=delete, yes=yes, hint=f"'suse-demo sweep -e {env_name} --delete' deletes them, after asking."
+    )
     if result in ("declined", "none deletable", "partly"):
         sys.exit(1)
 
@@ -277,11 +279,17 @@ def migrate_state(env_name: str, kind: str, pairs: tuple[str, ...], yes: bool) -
         session.store.release()
         session.close()
     if migrate.rewrite_state_block(env.file, target):
-        console.print(f"[green]Moved {moved} stage{'s' if moved != 1 else ''}; {escape(str(env.file))} now uses {escape(migrate.describe(target))}.[/green]")
+        console.print(
+            f"[green]Moved {moved} stage{'s' if moved != 1 else ''}; {escape(str(env.file))} now uses {escape(migrate.describe(target))}.[/green]"
+        )
     else:
-        console.print(f"[yellow]Moved {moved} stage(s), but could not update {escape(str(env.file))} safely. Set its state block to:[/yellow]")
+        console.print(
+            f"[yellow]Moved {moved} stage(s), but could not update {escape(str(env.file))} safely. Set its state block to:[/yellow]"
+        )
         console.print(yaml.safe_dump({"state": target}, sort_keys=False), highlight=False, markup=False)
-    console.print(f"[dim]The old state is still in {escape(migrate.describe(env.state))}; remove it once the new one checks out ('suse-demo status', 'suse-demo plan').[/dim]")
+    console.print(
+        f"[dim]The old state is still in {escape(migrate.describe(env.state))}; remove it once the new one checks out ('suse-demo status', 'suse-demo plan').[/dim]"
+    )
 
 
 def _approve(configs: list, yes: bool) -> list[str]:
@@ -311,7 +319,9 @@ def trust_cmd(env_name: str, components: tuple[str, ...], yes: bool) -> None:
     if not waiting:
         console.print("[green]Every external component is trusted.[/green]" if not components else "[green]Already trusted.[/green]")
         return
-    console.print(f"[bold]{len(waiting)} external component{'s' if len(waiting) != 1 else ''} to review.[/bold] Each runs code on this machine; read its files before approving.\n")
+    console.print(
+        f"[bold]{len(waiting)} external component{'s' if len(waiting) != 1 else ''} to review.[/bold] Each runs code on this machine; read its files before approving.\n"
+    )
     approved = _approve(waiting, yes)
     left = len(waiting) - len(approved)
     console.print(f"Trusted {len(approved)}." + (f" [yellow]{left} still not trusted.[/yellow]" if left else ""))
@@ -364,7 +374,9 @@ def update(env_name: str, components: tuple[str, ...], yes: bool) -> None:
         console.print()
         approved = _approve(waiting, yes)
         if len(approved) < len(waiting):
-            console.print(f"[yellow]Not trusted yet: {', '.join(c.name for c in waiting if c.name not in approved)}. 'suse-demo trust -e {env_name}' when ready.[/yellow]")
+            console.print(
+                f"[yellow]Not trusted yet: {', '.join(c.name for c in waiting if c.name not in approved)}. 'suse-demo trust -e {env_name}' when ready.[/yellow]"
+            )
 
 
 @cli.group()
@@ -438,8 +450,7 @@ def check_permissions(env_name: str, components: tuple[str, ...], since: str | N
     start, end = _since(since, env), datetime.now(UTC)
     regions = list(dict.fromkeys([env.region, "us-east-1"]))
     console.print(
-        f"Reading CloudTrail in {' and '.join(regions)} for calls by {escape(user)} since "
-        f"{start.astimezone():%Y-%m-%d %H:%M}…",
+        f"Reading CloudTrail in {' and '.join(regions)} for calls by {escape(user)} since {start.astimezone():%Y-%m-%d %H:%M}…",
         highlight=False,
     )
     events: list[dict] = []
@@ -464,12 +475,18 @@ def check_permissions(env_name: str, components: tuple[str, ...], since: str | N
         missing = sorted(a for a in seen.calls if a not in listed)
         unused = sorted(a for a in listed if a not in seen.calls)
         stages = f" ({', '.join(sorted(seen.stages))})" if seen.stages else ""
-        console.print(f"\n[bold]{escape(owner)}[/bold]{escape(stages)}: {len(seen.calls)} actions in {sum(seen.calls.values())} calls", highlight=False)
+        console.print(
+            f"\n[bold]{escape(owner)}[/bold]{escape(stages)}: {len(seen.calls)} actions in {sum(seen.calls.values())} calls",
+            highlight=False,
+        )
         if missing:
             missing_any = True
             for action in missing:
                 refused = f", {seen.denied[action]} refused" if seen.denied[action] else ""
-                console.print(f"  [red]✖[/red] not listed: {action} ({seen.calls[action]} call{'s' if seen.calls[action] != 1 else ''}{refused})", highlight=False)
+                console.print(
+                    f"  [red]✖[/red] not listed: {action} ({seen.calls[action]} call{'s' if seen.calls[action] != 1 else ''}{refused})",
+                    highlight=False,
+                )
             if owner != "the tool":
                 where = env.components[owner].definition.path / "component.yaml"
                 console.print(f"  Add under permissions: in {escape(str(where))}:", highlight=False)
@@ -487,7 +504,9 @@ def check_permissions(env_name: str, components: tuple[str, ...], since: str | N
 
 
 @component.command(name="schema")
-@click.option("-o", "--out", "out_file", type=click.Path(dir_okay=False, path_type=Path), help="Write it to this file instead of printing it")
+@click.option(
+    "-o", "--out", "out_file", type=click.Path(dir_okay=False, path_type=Path), help="Write it to this file instead of printing it"
+)
 def component_schema(out_file: Path | None) -> None:
     """Print the JSON Schema for component.yaml, for editors and other tools.
 
@@ -529,7 +548,15 @@ def component_validate(folder: Path) -> None:
 
 @component.command()
 @click.argument("folder", type=click.Path(exists=True, file_okay=False, path_type=Path))
-@click.option("-o", "--out", "out_dir", default=".", show_default=True, type=click.Path(file_okay=False, path_type=Path), help="Where to write the archive")
+@click.option(
+    "-o",
+    "--out",
+    "out_dir",
+    default=".",
+    show_default=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Where to write the archive",
+)
 def pack(folder: Path, out_dir: Path) -> None:
     """Pack a component folder into <name>-<version>.tar.gz, the same bytes every time."""
     file = folder / "component.yaml"
@@ -540,7 +567,9 @@ def pack(folder: Path, out_dir: Path) -> None:
     target, digest, name, version = sources_mod.pack(folder.resolve(), out_dir)
     console.print(f"[green]Packed {name} {version}[/green] → {escape(str(target))}", highlight=False)
     console.print(f"sha256 {digest}\n\nIn an environment file:\n", highlight=False)
-    console.print(f"  {name}:\n    source: https://<where you publish it>/{target.name}\n    sha256: \"{digest}\"", highlight=False, markup=False)
+    console.print(
+        f'  {name}:\n    source: https://<where you publish it>/{target.name}\n    sha256: "{digest}"', highlight=False, markup=False
+    )
     console.print(f"\nor, from this machine:\n\n  {name}:\n    source: file:{target.resolve()}", highlight=False, markup=False)
 
 
@@ -609,7 +638,9 @@ def permissions_cmd(env_name: str, components: tuple[str, ...], as_policy: bool)
             by_service.setdefault(service, []).append(name)
         for service, names_ in by_service.items():
             console.print(f"  {service}: {', '.join(names_)}", highlight=False)
-    console.print(f"[dim]{len(needs.owners)} actions. 'suse-demo validate' checks that you may run them; '--policy' writes them as an IAM policy.[/dim]")
+    console.print(
+        f"[dim]{len(needs.owners)} actions. 'suse-demo validate' checks that you may run them; '--policy' writes them as an IAM policy.[/dim]"
+    )
 
 
 @cli.command()

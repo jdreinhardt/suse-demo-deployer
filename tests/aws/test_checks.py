@@ -77,7 +77,9 @@ def test_every_action_allowed(make_env, clients):
     assert by_level(found, "ok") == [f"IAM: moto may run the {len(set(asked))} AWS actions this environment needs"]
     call = iam.calls[0]
     assert call["PolicySourceArn"] == CALLER
-    assert call["ContextEntries"] == [{"ContextKeyName": "aws:RequestedRegion", "ContextKeyValues": ["us-east-2"], "ContextKeyType": "string"}]
+    assert call["ContextEntries"] == [
+        {"ContextKeyName": "aws:RequestedRegion", "ContextKeyValues": ["us-east-2"], "ContextKeyType": "string"}
+    ]
 
 
 def test_refusals_say_why_and_whose(make_env, clients):
@@ -253,7 +255,9 @@ def test_quotas_unreadable_is_a_warning(make_env, clients):
 def test_the_state_bucket(make_env, remote):
     env = make_env(state={"backend": "s3", "config": {"bucket": "b1-state"}})
     assert "state bucket b1-state will be created on first 'suse-demo up'" in by_level(remote(env), "ok")
-    boto3.client("s3", region_name="us-east-2").create_bucket(Bucket="b1-state", CreateBucketConfiguration={"LocationConstraint": "us-east-2"})
+    boto3.client("s3", region_name="us-east-2").create_bucket(
+        Bucket="b1-state", CreateBucketConfiguration={"LocationConstraint": "us-east-2"}
+    )
     assert "state bucket b1-state" in by_level(remote(env), "ok")
 
 

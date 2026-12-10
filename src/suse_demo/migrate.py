@@ -118,7 +118,15 @@ class Migration:
 
         (tf.module / "_backend.tf").write_text(self.target.tf_block())
         code = proc.run(
-            [_tofu(), "init", "-input=false", "-migrate-state", "-force-copy", "-no-color", *self.target.init_args(config.name, stage.name)],
+            [
+                _tofu(),
+                "init",
+                "-input=false",
+                "-migrate-state",
+                "-force-copy",
+                "-no-color",
+                *self.target.init_args(config.name, stage.name),
+            ],
             cwd=tf.module,
             env=tf._tf_env(),
             log=run.log,
@@ -130,7 +138,9 @@ class Migration:
         # Resources and outputs, not lineage or serial: tofu gives the copy a
         # new lineage when it moves state between backend types.
         if (before.get("resources"), before.get("outputs")) != (after.get("resources"), after.get("outputs")):
-            raise DemoError(f"{stage.id}: the copy in {describe(self.target_env.state)} does not match the original. The original is untouched; delete the copy before trying again")
+            raise DemoError(
+                f"{stage.id}: the copy in {describe(self.target_env.state)} does not match the original. The original is untouched; delete the copy before trying again"
+            )
         count = len(after.get("resources") or [])
         self.say(f"  moved {stage.id} ({count} resource{'s' if count != 1 else ''})")
         return True
@@ -158,6 +168,7 @@ def _tofu() -> str:
 
 
 # --- The environment file ----------------------------------------------------
+
 
 def rewrite_state_block(path: Path, state: dict) -> bool:
     """Sets the file's top-level `state:` block (or adds one), changing only its

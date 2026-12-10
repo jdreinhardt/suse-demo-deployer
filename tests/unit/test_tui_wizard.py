@@ -158,7 +158,11 @@ async def test_a_map_entry_is_added_through_its_dialog(workspace):
         await pilot.pause()
         await press(pilot, "save")
         assert app.screen is wizard
-        assert table.value == {"k3s-demo": {"distro": "k3s"}, "rke2-demo": {"distro": "rke2"}, "edge": {"distro": "k3s", "node_count": 1}}  # the defaults, and one more
+        assert table.value == {
+            "k3s-demo": {"distro": "k3s"},
+            "rke2-demo": {"distro": "rke2"},
+            "edge": {"distro": "k3s", "node_count": 1},
+        }  # the defaults, and one more
         await to_review(pilot)
         await press(pilot, "write")
     data = yaml.safe_load(Path("envs/clusters.yaml").read_text())
@@ -343,7 +347,10 @@ async def test_pages_follow_the_components_chosen(workspace):
         assert [f.field.key for f in wizard.query_one("#form-networking").query(FieldInput)] == ["harvester_availability_zone"]
         image = wizard.query_one("#form-harvester").query_one(ImageInput)
         names = image.query_one(".image-name", Select)
-        assert [str(prompt) for prompt, _ in names._options[1:]] == ["SUSE Virtualization (suse-virtualization)", "Harvester (upstream) (harvester)"]
+        assert [str(prompt) for prompt, _ in names._options[1:]] == [
+            "SUSE Virtualization (suse-virtualization)",
+            "Harvester (upstream) (harvester)",
+        ]
         await press(pilot, "back")
         listed.deselect("harvester")
         await pilot.pause()
@@ -449,7 +456,16 @@ async def test_a_secret_typed_as_a_value_is_kept_in_a_file_on_write(workspace, t
     from suse_demo.secrets import SecretResolver
     from suse_demo.tui.wizard import is_value
 
-    assert [is_value(t) for t in ("", "e", "env:X", "op:", "op://v/i/f", "file:~/x", "s3cr3t", "envy")] == [False, False, False, False, False, False, True, True]
+    assert [is_value(t) for t in ("", "e", "env:X", "op:", "op://v/i/f", "file:~/x", "s3cr3t", "envy")] == [
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        True,
+    ]
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     app = wizard_app(new_name="keep")
     async with app.run_test(size=(160, 70)) as pilot:

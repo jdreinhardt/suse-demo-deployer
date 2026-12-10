@@ -6,7 +6,9 @@ INVENTORY = yaml.safe_dump(
     {
         "all": {
             "children": {
-                "rancher_server": {"hosts": {"rancher": {"ansible_host": "3.14.1.2", "ansible_user": "ec2-user", "private_ip": "10.0.20.5"}}},
+                "rancher_server": {
+                    "hosts": {"rancher": {"ansible_host": "3.14.1.2", "ansible_user": "ec2-user", "private_ip": "10.0.20.5"}}
+                },
                 "nodes": {
                     "children": {"rke2": {"hosts": {"n1": {"ansible_host": "10.0.20.6", "ssh_user": "suse"}}}},
                     "hosts": {"n0": None},
@@ -23,7 +25,12 @@ def test_an_inventory_supplies_its_own_groups():
         "host": "rancher", "group": "rancher_server", "public_ip": "3.14.1.2", "private_ip": "10.0.20.5", "fqdn": None, "user": "ec2-user",
     }  # fmt: skip
     # A private ansible_host is the private address; ssh_user wins over ansible_user.
-    assert (rows["n1"]["group"], rows["n1"]["private_ip"], rows["n1"]["public_ip"], rows["n1"]["user"]) == ("rke2", "10.0.20.6", None, "suse")
+    assert (rows["n1"]["group"], rows["n1"]["private_ip"], rows["n1"]["public_ip"], rows["n1"]["user"]) == (
+        "rke2",
+        "10.0.20.6",
+        None,
+        "suse",
+    )
     assert rows["n0"]["group"] == "nodes"
 
 

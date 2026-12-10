@@ -35,7 +35,9 @@ def test_file_references_need_mode_600(tmp_path):
 def test_op_references_use_the_cli(tmp_path, monkeypatch):
     fake = tmp_path / "bin" / "op"
     fake.parent.mkdir()
-    fake.write_text('#!/bin/sh\n[ "$1 $2 $3" = "read --no-newline op://v/i/f" ] && printf from-op && exit 0\necho "no such item" >&2\nexit 1\n')
+    fake.write_text(
+        '#!/bin/sh\n[ "$1 $2 $3" = "read --no-newline op://v/i/f" ] && printf from-op && exit 0\necho "no such item" >&2\nexit 1\n'
+    )
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
     assert SecretResolver({"s": "op://v/i/f"}).get("s") == "from-op"
@@ -53,7 +55,10 @@ def test_op_without_the_cli(monkeypatch, tmp_path):
 
 def test_problems_and_unknown_names(tmp_path):
     resolver = SecretResolver({"a": "env:SUSE_DEMO_TEST_UNSET", "b": f"file:{tmp_path}/missing"})
-    assert resolver.problems() == ["secret a: environment variable SUSE_DEMO_TEST_UNSET is not set", f"secret b: {tmp_path}/missing does not exist"]
+    assert resolver.problems() == [
+        "secret a: environment variable SUSE_DEMO_TEST_UNSET is not set",
+        f"secret b: {tmp_path}/missing does not exist",
+    ]
     with pytest.raises(DemoError, match="'c' is not defined under secrets"):
         resolver.get("c")
 

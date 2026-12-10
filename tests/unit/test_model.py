@@ -47,7 +47,9 @@ def test_version_satisfies(version, spec, ok):
     assert version_satisfies(version, spec) is ok
 
 
-@pytest.mark.parametrize(("spec", "message"), [("~> 1", "needs at least major.minor"), ("about 1.2", "cannot read"), ("=>1.2", "cannot read")])
+@pytest.mark.parametrize(
+    ("spec", "message"), [("~> 1", "needs at least major.minor"), ("about 1.2", "cannot read"), ("=>1.2", "cannot read")]
+)
 def test_version_satisfies_refuses(spec, message):
     with pytest.raises(ValueError, match=message):
         version_satisfies("1.2.0", spec)
@@ -91,14 +93,22 @@ def test_unknown_bundled_component_lists_the_known_ones():
     ("spec", "files", "fragment"),
     [
         (script_component("c", {"a": {"after": ["b"], "action": {"script": {"run": "run.sh"}}}}), None, "after names unknown stage 'b'"),
-        (script_component("c", {"a": {"after": ["c.a"], "action": {"script": {"run": "run.sh"}}}}), None, "a stage of this component is just 'a'"),
+        (
+            script_component("c", {"a": {"after": ["c.a"], "action": {"script": {"run": "run.sh"}}}}),
+            None,
+            "a stage of this component is just 'a'",
+        ),
         (script_component("c", {"a": {"after": ["x."], "action": {"script": {"run": "run.sh"}}}}), None, "<component>.<stage>"),
         (script_component("c", ready="nope"), None, "ready names unknown stage 'nope'"),
         (script_component("c", requires_tool=">=999"), None, f"needs tool version >=999; this is {__version__}"),
         (script_component("c", inputs={"source": {"type": "string"}}), None, "inputs may not be called source"),
         (script_component("c", inputs={"x": {"type": "string", "min": "a"}}), None, "min"),
         (script_component("c", destroy={"only": {"action": {"script": {"run": "run.sh"}}}}), None, "same name as a stage"),
-        (script_component("c", destroy={"d": {"before": ["nope"], "action": {"script": {"run": "run.sh"}}}}), None, "before names unknown stage"),
+        (
+            script_component("c", destroy={"d": {"before": ["nope"], "action": {"script": {"run": "run.sh"}}}}),
+            None,
+            "before names unknown stage",
+        ),
     ],
 )
 def test_component_problems(workspace, spec, files, fragment):
@@ -132,7 +142,9 @@ def test_folder_name_does_not_matter_for_an_external_component(workspace):
 
 
 def test_ready_defaults_to_the_last_stage(workspace):
-    spec = script_component("c", {"a": {"action": {"script": {"run": "run.sh"}}}, "b": {"after": ["a"], "action": {"script": {"run": "run.sh"}}}})
+    spec = script_component(
+        "c", {"a": {"action": {"script": {"run": "run.sh"}}}, "b": {"after": ["a"], "action": {"script": {"run": "run.sh"}}}}
+    )
     assert load_component("c", workspace.component(spec)).ready == "b"
 
 
@@ -188,7 +200,9 @@ def test_permissions_are_flattened(workspace):
 
 
 def test_inputs_get_defaults_and_terraform_vars_are_split_off(workspace):
-    workspace.component(script_component("c", inputs={"size": {"type": "int", "default": 2}, "server.type": {"type": "string", "default": "t3"}}))
+    workspace.component(
+        script_component("c", inputs={"size": {"type": "int", "default": 2}, "server.type": {"type": "string", "default": "t3"}})
+    )
     env = workspace.load(workspace.env({"c": {"src": "c", "server": {}, "terraform_vars": {"x": 1}}}))
     config = env.components["c"]
     assert config.inputs == {"size": 2, "server": {"type": "t3"}}

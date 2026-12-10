@@ -176,7 +176,9 @@ def _component_root(base: Path, subdir: str, where: str) -> Path:
     tops = [p for p in base.iterdir() if p.is_dir() and not p.name.startswith(".")]
     if len(tops) == 1 and (tops[0] / "component.yaml").is_file():
         return tops[0]
-    raise DemoError(f"{where}: no component.yaml at the top of the source, or in its single top-level folder; name the folder with //<folder>")
+    raise DemoError(
+        f"{where}: no component.yaml at the top of the source, or in its single top-level folder; name the folder with //<folder>"
+    )
 
 
 def _settle(tmp: Path, final: Path) -> Path:
@@ -386,7 +388,12 @@ class Lock:
         if not (self.resolved or self.deployed):
             return
         if self.changed:
-            body = {"tool": __version__, "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "resolved": self.resolved, "deployed": self.deployed}
+            body = {
+                "tool": __version__,
+                "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "resolved": self.resolved,
+                "deployed": self.deployed,
+            }
             header = (
                 "# Written by suse-demo. 'resolved' is what this environment's external components\n"
                 "# use now; 'deployed' is what 'suse-demo up' last ran, which 'suse-demo down' uses.\n"
@@ -449,7 +456,9 @@ def resolve(name: str, spec: SourceSpec, lock: Lock, mode: str, notes: list[str]
     if mode == "teardown" and lock.deployed.get(name):
         entry = lock.deployed[name]
         if not _matches(spec, entry):
-            notes.append(f"{name}: tearing down with the source that deployed it ({entry.get('source') or 'bundled'}), not the one the file names now")
+            notes.append(
+                f"{name}: tearing down with the source that deployed it ({entry.get('source') or 'bundled'}), not the one the file names now"
+            )
             spec = parse(name, entry.get("source"), entry.get("sha256"), base_dir)
     elif mode != "refresh" and _matches(spec, lock.resolved.get(name)):
         entry = lock.resolved[name]
@@ -498,7 +507,10 @@ def pack(folder: Path, out_dir: Path) -> tuple[Path, str, str, str]:
     target = out_dir / f"{top}.tar.gz"
     buffer = io.BytesIO()
     # gzip's own header carries a timestamp and file name; mtime=0 and no name keep it stable.
-    with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz, tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf:
+    with (
+        gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as gz,
+        tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tf,
+    ):
         dirs = sorted({str(PurePosixPath(*p.parts[:i])) for p in files for i in range(1, len(p.parts))})
         for d in [""] + dirs:
             info = tarfile.TarInfo(f"{top}/{d}".rstrip("/"))

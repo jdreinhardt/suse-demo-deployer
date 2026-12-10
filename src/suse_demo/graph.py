@@ -42,7 +42,7 @@ class Graph:
             if state.get(node) == 2:
                 return
             if state.get(node) == 1:
-                cycle = path[path.index(node):] + [node]
+                cycle = path[path.index(node) :] + [node]
                 raise DemoError(f"stage cycle: {' -> '.join(cycle)}")
             state[node] = 1
             for dep in sorted(self.deps[node]):

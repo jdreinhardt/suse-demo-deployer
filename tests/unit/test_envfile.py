@@ -109,7 +109,7 @@ def test_lists_in_block_style_follow_the_file(tmp_path):
 
 def test_write_checks_what_it_writes(example, tmp_path):
     edited = EnvFile.load(example)
-    edited.set(("name", ), "other")
+    edited.set(("name",), "other")
     out = edited.write(tmp_path / "out.yaml")
     assert yaml.safe_load(out.read_text())["name"] == "other"
     edited.text += "name: [unclosed\n"

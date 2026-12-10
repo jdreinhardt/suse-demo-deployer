@@ -95,6 +95,7 @@ def reporter(app: App, sink: Callable[[str], None], width: int = 160) -> Reporte
             app.call_from_thread(sink, line)
 
     console = Console(file=LineWriter(on_line), width=width, force_terminal=True, color_system="truecolor", highlight=False)
+
     def confirm(question: str) -> bool:
         verb = next((v for v in ("Destroy", "Delete") if question.startswith(v)), None)
         return ask(app, question, yes=verb or "Yes", danger=verb is not None)

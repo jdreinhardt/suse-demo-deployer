@@ -216,13 +216,21 @@ class Wizard(Screen[Path | None]):
                             yield Label("[b]Private DNS domain[/b] [red]*[/red]  [dim]a private Route 53 zone, such as demo.internal[/dim]")
                             yield Input(network.get("domain", ""), id="domain", compact=True)
                         with Vertical(classes="field"):
-                            yield Label("[b]Admin addresses[/b] [red]*[/red]  [dim]CIDRs that may SSH in and reach the UIs, comma-separated[/dim]")
+                            yield Label(
+                                "[b]Admin addresses[/b] [red]*[/red]  [dim]CIDRs that may SSH in and reach the UIs, comma-separated[/dim]"
+                            )
                             with Horizontal(classes="row"):
                                 yield Input(", ".join(network.get("admin_cidrs") or []), id="admin_cidrs", compact=True)
                                 yield Button("Add my address", id="my-ip", compact=True)
                         with Vertical(classes="field"):
                             yield Label("[b]State[/b]  [dim]s3 to share it between machines; local for a quick try on one[/dim]")
-                            yield Select([("s3", "s3"), ("local", "local")], value=state.get("backend", "s3"), allow_blank=False, id="backend", compact=True)
+                            yield Select(
+                                [("s3", "s3"), ("local", "local")],
+                                value=state.get("backend", "s3"),
+                                allow_blank=False,
+                                id="backend",
+                                compact=True,
+                            )
                         with Vertical(classes="field", id="bucket-field"):
                             yield Label("[b]State bucket[/b]  [dim]created, versioned and private, on first up[/dim]")
                             yield Input((state.get("config") or {}).get("bucket", ""), id="bucket", compact=True)
@@ -233,20 +241,34 @@ class Wizard(Screen[Path | None]):
                         yield SelectionList(id="component-list", compact=True)
                         yield Label("", id="components-error", classes="error")
                         with Vertical(classes="field", id="external-field"):
-                            yield Label("[b]Add an external component[/b]  [dim]by its source; its name comes from its component.yaml[/dim]")
+                            yield Label(
+                                "[b]Add an external component[/b]  [dim]by its source; its name comes from its component.yaml[/dim]"
+                            )
                             with Horizontal(classes="row"):
-                                yield Input(id="ext-source", placeholder="path:../folder, git::https://…//sub?ref=v1, or an archive", compact=True)
+                                yield Input(
+                                    id="ext-source", placeholder="path:../folder, git::https://…//sub?ref=v1, or an archive", compact=True
+                                )
                                 yield Button("Add", id="ext-add", compact=True)
-                            yield Input(id="ext-sha256", placeholder="the archive's sha256 ('suse-demo component pack' prints it)", compact=True)
+                            yield Input(
+                                id="ext-sha256", placeholder="the archive's sha256 ('suse-demo component pack' prints it)", compact=True
+                            )
                             yield Static("", id="ext-status", classes="hint")
                     with VerticalScroll(id="step-secrets"):
-                        yield Static("Where each secret is read from when it is needed: env:NAME, op://vault/item/field, or file:path (mode 0600). Or paste the value itself: it is hidden, kept in a file of its own (mode 0600) when you Write, and the environment file names only that file.", classes="description")
+                        yield Static(
+                            "Where each secret is read from when it is needed: env:NAME, op://vault/item/field, or file:path (mode 0600). Or paste the value itself: it is hidden, kept in a file of its own (mode 0600) when you Write, and the environment file names only that file.",
+                            classes="description",
+                        )
                         yield Vertical(id="secret-fields")
                         yield Label("", id="secrets-error", classes="error")
                     with VerticalScroll(id="step-review"):
                         yield Static("", id="review-check")
                         with Horizontal(classes="bar", id="review-actions"):
-                            yield Button("Check with AWS", id="check-aws", compact=True, tooltip="What 'suse-demo validate' checks: credentials, permissions, key pair, quotas, images. Reads only.")
+                            yield Button(
+                                "Check with AWS",
+                                id="check-aws",
+                                compact=True,
+                                tooltip="What 'suse-demo validate' checks: credentials, permissions, key pair, quotas, images. Reads only.",
+                            )
                         yield Static("", id="review-aws")
                         yield Static("", id="review-text")
         with Horizontal(id="wizard-buttons", classes="bar"):
@@ -336,7 +358,9 @@ class Wizard(Screen[Path | None]):
         self.query_one("#ext-source", Input).value = ""
         self.query_one("#ext-sha256", Input).value = ""
         trust = f"'suse-demo trust -e {self.raw.get('name') or 'NAME'}'"
-        status.update(f"[green]Added {escape(name)} {escape(definition.version)}.[/green] [dim]It runs only once trusted: Up shows its code to review, or run {escape(trust)}.[/dim]")
+        status.update(
+            f"[green]Added {escape(name)} {escape(definition.version)}.[/green] [dim]It runs only once trusted: Up shows its code to review, or run {escape(trust)}.[/dim]"
+        )
 
     # --- Lookups ----------------------------------------------------------------------
 
@@ -464,7 +488,15 @@ class Wizard(Screen[Path | None]):
                 break
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
-        handlers = {"next": self.action_next, "back": self.action_back, "cancel": self.action_cancel, "write": self.action_write, "my-ip": self.lookup_ip, "check-aws": self.action_check_aws, "ext-add": self.action_add_external}
+        handlers = {
+            "next": self.action_next,
+            "back": self.action_back,
+            "cancel": self.action_cancel,
+            "write": self.action_write,
+            "my-ip": self.lookup_ip,
+            "check-aws": self.action_check_aws,
+            "ext-add": self.action_add_external,
+        }
         if event.button.id in handlers:
             event.stop()
             result = handlers[event.button.id]()
@@ -590,7 +622,9 @@ class Wizard(Screen[Path | None]):
         wanted: dict[str, list[forms.Field]] = {}
         for name in self.chosen:
             definition = self.definitions.get(name)
-            fields = forms.visible(forms.fields_for(definition.inputs, self.catalog, folder=definition.path), self.chosen) if definition else []
+            fields = (
+                forms.visible(forms.fields_for(definition.inputs, self.catalog, folder=definition.path), self.chosen) if definition else []
+            )
             for f in forms.each_field(fields):
                 if f.suggest_from:
                     f.offered = self._offered(f.suggest_from)
@@ -702,12 +736,20 @@ class Wizard(Screen[Path | None]):
         if is_value(ref):
             return f"[cyan]the value itself: on Write it is kept in {escape(self._secret_file(secret)[5:])} (mode 0600), and the file names only that path[/cyan]"
         if ref.startswith("env:"):
-            return "[green]set in this shell[/green]" if os.environ.get(ref[4:]) else "[yellow]not set in this shell; set it before up[/yellow]"
+            return (
+                "[green]set in this shell[/green]"
+                if os.environ.get(ref[4:])
+                else "[yellow]not set in this shell; set it before up[/yellow]"
+            )
         if ref.startswith("file:"):
             path = Path(ref[5:]).expanduser()
             if not path.is_file():
                 return "[yellow]no such file yet[/yellow]"
-            return "[green]file found[/green]" if (path.stat().st_mode & 0o077) == 0 else "[yellow]file found, but its mode lets others read it; chmod 600[/yellow]"
+            return (
+                "[green]file found[/green]"
+                if (path.stat().st_mode & 0o077) == 0
+                else "[yellow]file found, but its mode lets others read it; chmod 600[/yellow]"
+            )
         if ref.startswith("op://"):
             return "[dim]read with the 1Password CLI (op) when needed[/dim]"
         return "[red]use env:NAME, op://vault/item/field or file:path[/red]"
@@ -750,7 +792,11 @@ class Wizard(Screen[Path | None]):
             edited = EnvFile(self.file.text, self.path)
             edited.update(data)
             return edited.text
-        comments = {("components", n): self.definitions[n].description for n in data.get("components", {}) if n in self.definitions and self.definitions[n].description}
+        comments = {
+            ("components", n): self.definitions[n].description
+            for n in data.get("components", {})
+            if n in self.definitions and self.definitions[n].description
+        }
         return EnvFile.new(data, HEADER.format(name=data["name"]), comments).text
 
     def _build_review(self) -> None:
@@ -760,7 +806,9 @@ class Wizard(Screen[Path | None]):
             self.query_one("#review-check", Static).update(f"[red]{escape(str(exc))}[/red]")
             return
         if self.file:
-            diff = "".join(difflib.unified_diff(self.file.text.splitlines(True), self.preview.splitlines(True), str(self.path), str(self.path)))
+            diff = "".join(
+                difflib.unified_diff(self.file.text.splitlines(True), self.preview.splitlines(True), str(self.path), str(self.path))
+            )
             shown = Syntax(diff or "No changes.", "diff")
         else:
             shown = Syntax(self.preview, "yaml", line_numbers=True)
@@ -817,9 +865,15 @@ class Wizard(Screen[Path | None]):
                 findings = checks.sources(env, env.name) + checks.local(env, needed) + checks.remote(env)
             lines = [f"{ICONS[f.level]} {escape(f.message)}" for f in findings]
             if self.values:
-                lines.append(f"[dim]Pasted secrets ({escape(', '.join(sorted(self.values)))}) are kept when you Write, and checked from then on.[/dim]")
+                lines.append(
+                    f"[dim]Pasted secrets ({escape(', '.join(sorted(self.values)))}) are kept when you Write, and checked from then on.[/dim]"
+                )
             errors = sum(f.level == "error" for f in findings)
-            heading = f"[red]{errors} problem{'s' * (errors != 1)} to fix before up.[/red]" if errors else "[green]Ready for up, as far as AWS can tell.[/green]"
+            heading = (
+                f"[red]{errors} problem{'s' * (errors != 1)} to fix before up.[/red]"
+                if errors
+                else "[green]Ready for up, as far as AWS can tell.[/green]"
+            )
             result = "\n".join([heading, *lines])
         except DemoError as exc:
             result = self._problems(exc)

@@ -175,7 +175,9 @@ class Sweeper:
         if done:
             self.say(f"  waiting for {len(done)} load balancer(s) to go")
             try:
-                elb.get_waiter("load_balancers_deleted").wait(LoadBalancerArns=[r.id for r in done], WaiterConfig={"Delay": 10, "MaxAttempts": RETRY_FOR // 10})
+                elb.get_waiter("load_balancers_deleted").wait(
+                    LoadBalancerArns=[r.id for r in done], WaiterConfig={"Delay": 10, "MaxAttempts": RETRY_FOR // 10}
+                )
             except WaiterError as exc:
                 self.say(f"  [yellow]load balancers still not gone: {exc}; carrying on[/yellow]")
 
@@ -199,11 +201,13 @@ class Sweeper:
 
     def elastic_ips(self, items: list[Resource]) -> None:
         for r in items:
+
             def release(r=r):
                 found = self.ec2.describe_addresses(AllocationIds=[r.id])["Addresses"]
                 if found and found[0].get("AssociationId"):
                     self.ec2.disassociate_address(AssociationId=found[0]["AssociationId"])
                 self.ec2.release_address(AllocationId=r.id)
+
             self._attempt(r, release)
 
     def network_interfaces(self, items: list[Resource]) -> None:
@@ -220,7 +224,9 @@ class Sweeper:
         rule_group: dict[str, str] = {}
         if rules:
             try:
-                found = self.ec2.describe_security_group_rules(Filters=[{"Name": "security-group-rule-id", "Values": [r.id for r in rules]}])
+                found = self.ec2.describe_security_group_rules(
+                    Filters=[{"Name": "security-group-rule-id", "Values": [r.id for r in rules]}]
+                )
                 rule_group = {x["SecurityGroupRuleId"]: x["GroupId"] for x in found["SecurityGroupRules"]}
             except ClientError:
                 pass
@@ -244,17 +250,21 @@ class Sweeper:
                 found = self.ec2.describe_security_group_rules(SecurityGroupRuleIds=[r.id])["SecurityGroupRules"]
                 if found and found[0]["GroupId"] not in group_ids:
                     _revoke(self.ec2, found[0]["GroupId"], found)
+
             self._attempt(r, revoke)
         for r in groups:
+
             def delete(r=r):
                 found = self.ec2.describe_security_groups(Filters=[{"Name": "group-id", "Values": [r.id]}])["SecurityGroups"]
                 if found and found[0]["GroupName"] == "default":
                     raise _Skip("a VPC's default security group; it goes with the VPC")
                 self.ec2.delete_security_group(GroupId=r.id)
+
             self._attempt_skippable(r, delete)
 
     def route_tables(self, items: list[Resource]) -> None:
         for r in items:
+
             def delete(r=r):
                 found = self.ec2.describe_route_tables(RouteTableIds=[r.id])["RouteTables"]
                 for assoc in found[0].get("Associations", []) if found else []:
@@ -262,15 +272,18 @@ class Sweeper:
                         raise _Skip("the VPC's main route table; it goes with the VPC")
                     self.ec2.disassociate_route_table(AssociationId=assoc["RouteTableAssociationId"])
                 self.ec2.delete_route_table(RouteTableId=r.id)
+
             self._attempt_skippable(r, delete)
 
     def internet_gateways(self, items: list[Resource]) -> None:
         for r in items:
+
             def delete(r=r):
                 found = self.ec2.describe_internet_gateways(InternetGatewayIds=[r.id])["InternetGateways"]
                 for attachment in found[0].get("Attachments", []) if found else []:
                     self.ec2.detach_internet_gateway(InternetGatewayId=r.id, VpcId=attachment["VpcId"])
                 self.ec2.delete_internet_gateway(InternetGatewayId=r.id)
+
             self._attempt(r, delete)
 
     def subnets(self, items: list[Resource]) -> None:
@@ -283,16 +296,19 @@ class Sweeper:
 
     def vpcs(self, items: list[Resource]) -> None:
         for r in items:
+
             def delete(r=r):
                 found = self.ec2.describe_vpcs(VpcIds=[r.id])["Vpcs"]
                 if found and found[0].get("IsDefault"):
                     raise _Skip("the account's default VPC is never deleted")
                 self.ec2.delete_vpc(VpcId=r.id)
+
             self._attempt_skippable(r, delete)
 
     def hosted_zones(self, items: list[Resource]) -> None:
         route53 = self.session.client("route53")
         for r in items:
+
             def delete(r=r):
                 pages = route53.get_paginator("list_resource_record_sets").paginate(HostedZoneId=r.id)
                 zone_name = route53.get_hosted_zone(Id=r.id)["HostedZone"]["Name"]
@@ -305,21 +321,25 @@ class Sweeper:
                 for start in range(0, len(changes), 500):
                     route53.change_resource_record_sets(HostedZoneId=r.id, ChangeBatch={"Changes": changes[start : start + 500]})
                 route53.delete_hosted_zone(Id=r.id)
+
             self._attempt(r, delete)
 
     def instance_profiles(self, items: list[Resource]) -> None:
         iam = self.session.client("iam")
         for r in items:
+
             def delete(r=r):
                 profile = iam.get_instance_profile(InstanceProfileName=r.id)["InstanceProfile"]
                 for role in profile.get("Roles", []):
                     iam.remove_role_from_instance_profile(InstanceProfileName=r.id, RoleName=role["RoleName"])
                 iam.delete_instance_profile(InstanceProfileName=r.id)
+
             self._attempt(r, delete)
 
     def roles(self, items: list[Resource]) -> None:
         iam = self.session.client("iam")
         for r in items:
+
             def delete(r=r):
                 for page in iam.get_paginator("list_attached_role_policies").paginate(RoleName=r.id):
                     for policy in page["AttachedPolicies"]:
@@ -331,6 +351,7 @@ class Sweeper:
                     for profile in page["InstanceProfiles"]:
                         iam.remove_role_from_instance_profile(InstanceProfileName=profile["InstanceProfileName"], RoleName=r.id)
                 iam.delete_role(RoleName=r.id)
+
             self._attempt(r, delete)
 
     def _attempt_skippable(self, resource: Resource, action: Callable[[], None]) -> bool:
@@ -372,17 +393,38 @@ class Sweeper:
             step()
 
 
-SUPPORTED = {
-    ("ec2", k)
-    for k in (
-        "instance", "natgateway", "vpc-endpoint", "elastic-ip", "network-interface", "volume", "security-group",
-        "security-group-rule", "route-table", "internet-gateway", "subnet", "prefix-list", "vpc", "launch-template",
-    )
-} | {("elasticloadbalancing", k) for k in ("loadbalancer", "listener", "targetgroup")} | {
-    ("route53", "hostedzone"), ("iam", "instance-profile"), ("iam", "role"),
-    # Add-ons and access entries go with their cluster.
-    ("eks", "cluster"), ("eks", "nodegroup"), ("eks", "addon"), ("eks", "access-entry"),
-}
+SUPPORTED = (
+    {
+        ("ec2", k)
+        for k in (
+            "instance",
+            "natgateway",
+            "vpc-endpoint",
+            "elastic-ip",
+            "network-interface",
+            "volume",
+            "security-group",
+            "security-group-rule",
+            "route-table",
+            "internet-gateway",
+            "subnet",
+            "prefix-list",
+            "vpc",
+            "launch-template",
+        )
+    }
+    | {("elasticloadbalancing", k) for k in ("loadbalancer", "listener", "targetgroup")}
+    | {
+        ("route53", "hostedzone"),
+        ("iam", "instance-profile"),
+        ("iam", "role"),
+        # Add-ons and access entries go with their cluster.
+        ("eks", "cluster"),
+        ("eks", "nodegroup"),
+        ("eks", "addon"),
+        ("eks", "access-entry"),
+    }
+)
 
 
 def supported(resource: Resource) -> bool:

@@ -174,7 +174,9 @@ class EnvironmentScreen(Screen):
         except OSError:
             pass
 
-    def show(self, env: Environment, rows: list[operations.StageRow], outputs: dict, notes: list[str] | None = None, lock_advice: str = "") -> None:
+    def show(
+        self, env: Environment, rows: list[operations.StageRow], outputs: dict, notes: list[str] | None = None, lock_advice: str = ""
+    ) -> None:
         self.env = env
         self.title = f"suse-demo · {env.name}"
         self.sub_title = str(env.file)
@@ -384,7 +386,9 @@ class EnvironmentScreen(Screen):
 
         def answered(yes: bool | None) -> None:
             if yes:
-                released = operations.unlock(operations.Reporter(Console(file=io.StringIO()), Console(file=io.StringIO()), lambda q: False), self.env_name)
+                released = operations.unlock(
+                    operations.Reporter(Console(file=io.StringIO()), Console(file=io.StringIO()), lambda q: False), self.env_name
+                )
                 self.notify("Lock released." if released else "It was not locked.")
 
         self.app.push_screen(Confirm("Release the lock? Only if no run of this environment is going anywhere.", yes="Release"), answered)

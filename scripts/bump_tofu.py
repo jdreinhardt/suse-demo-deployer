@@ -96,7 +96,9 @@ def verify_gpg(folder: Path) -> str:
         primaries = [line.split(":")[9] for line in listed.splitlines() if line.startswith("fpr:")]
         if OPENTOFU_KEY not in primaries:
             raise RuntimeError(f"{KEY_URL} is not the pinned key {OPENTOFU_KEY} (it has {', '.join(primaries) or 'none'})")
-        checked = run(["gpg", "--batch", "--status-fd", "1", "--verify", str(folder / "SHA256SUMS.gpgsig"), str(folder / "SHA256SUMS")], env=env)
+        checked = run(
+            ["gpg", "--batch", "--status-fd", "1", "--verify", str(folder / "SHA256SUMS.gpgsig"), str(folder / "SHA256SUMS")], env=env
+        )
         valid = [line.split() for line in checked.stdout.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
         # VALIDSIG <signing key fpr> ... <primary key fpr> is the last field.
         if checked.returncode != 0 or not valid or valid[0][-1] != OPENTOFU_KEY:
@@ -235,7 +237,9 @@ def main() -> None:
         print("(dry run: tofu.py unchanged)")
         return
     write_pin(version, sums)
-    print(f"Wrote {TOFU_PY.relative_to(TOFU_PY.parent.parent.parent)}. Check SUPPORTED there still allows it, then test with 'suse-demo validate'.")
+    print(
+        f"Wrote {TOFU_PY.relative_to(TOFU_PY.parent.parent.parent)}. Check SUPPORTED there still allows it, then test with 'suse-demo validate'."
+    )
 
 
 if __name__ == "__main__":

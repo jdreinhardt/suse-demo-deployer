@@ -19,7 +19,9 @@ def fresh(monkeypatch):
 def fake_tofu(folder, version, name="tofu"):
     folder.mkdir(parents=True, exist_ok=True)
     binary = folder / name
-    binary.write_text(f'#!/bin/sh\n[ "$2" = "-json" ] && echo \'{{"terraform_version": "{version}"}}\' && exit 0\necho "OpenTofu v{version}"\n')
+    binary.write_text(
+        f'#!/bin/sh\n[ "$2" = "-json" ] && echo \'{{"terraform_version": "{version}"}}\' && exit 0\necho "OpenTofu v{version}"\n'
+    )
     binary.chmod(0o755)
     return binary
 
@@ -63,7 +65,7 @@ def test_an_unsupported_tofu_on_path_falls_back_to_the_cache(tmp_path, monkeypat
 
 def test_version_from_plain_output(tmp_path):
     binary = tmp_path / "tofu"
-    binary.write_text("#!/bin/sh\n[ \"$2\" = \"-json\" ] && exit 1\necho 'OpenTofu v1.11.2\non darwin_arm64'\n")
+    binary.write_text('#!/bin/sh\n[ "$2" = "-json" ] && exit 1\necho \'OpenTofu v1.11.2\non darwin_arm64\'\n')
     binary.chmod(0o755)
     assert tofu.version_of(str(binary)) == "1.11.2"
 

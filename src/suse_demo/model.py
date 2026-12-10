@@ -250,7 +250,9 @@ def load_component(name: str, folder: Path | None = None) -> Component:
     if not file.is_file():
         if bundled:
             known = sorted(p.parent.name for p in paths.components_dir().glob("*/component.yaml"))
-            raise ValidationError([f"components.{name}: no such bundled component (known: {', '.join(known)}); an external one needs source:"])
+            raise ValidationError(
+                [f"components.{name}: no such bundled component (known: {', '.join(known)}); an external one needs source:"]
+            )
         raise ValidationError([f"components.{name}: no component.yaml in {folder}"])
     raw = _read_yaml(file) or {}
     problems = schema.validate(raw, schema.COMPONENT_SCHEMA, f"{name}/component.yaml")
@@ -259,7 +261,9 @@ def load_component(name: str, folder: Path | None = None) -> Component:
         if bundled:
             problems.append(f"{name}/component.yaml: name is {raw['name']!r} but the folder is {name!r}")
         else:
-            problems.append(f"components.{name}: the source holds component {raw['name']!r}; the key in the environment file must be its name")
+            problems.append(
+                f"components.{name}: the source holds component {raw['name']!r}; the key in the environment file must be its name"
+            )
     reserved = sorted(set(raw.get("inputs") or {}) & schema.RESERVED_ENTRY_KEYS)
     if reserved:
         problems.append(f"{name}/component.yaml: inputs may not be called {', '.join(reserved)}; the environment file uses those names")
@@ -439,7 +443,9 @@ def load_environment(
         if constraint is not None:
             try:
                 if not version_satisfies(definition.version, str(constraint)):
-                    problems.append(f"components.{name}: version {constraint!r} is not met by {definition.version} from {resolved.describe()}")
+                    problems.append(
+                        f"components.{name}: version {constraint!r} is not met by {definition.version} from {resolved.describe()}"
+                    )
             except ValueError as exc:
                 problems.append(f"components.{name}.version: {exc}")
         if "aws" not in definition.providers:
@@ -461,9 +467,7 @@ def load_environment(
                 problems.append(f"components.{name}: depends on {dep}, which is disabled")
         for secret in config.definition.secrets:
             if secret not in raw["secrets"]:
-                problems.append(
-                    f"components.{name}: needs secret {secret!r}; add it under secrets: as env:NAME, op://... or file:path"
-                )
+                problems.append(f"components.{name}: needs secret {secret!r}; add it under secrets: as env:NAME, op://... or file:path")
 
     schema.check_or_raise(problems)
     env = Environment(

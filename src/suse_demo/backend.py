@@ -138,7 +138,9 @@ def shared_lock(raw: dict) -> SharedLock | None:
     if state.get("backend", "s3") != "s3" or not config.get("bucket"):
         return None
     settings = raw["aws"]
-    s3 = aws.boto_session(settings.get("profile"), settings["region"], raw["name"]).client("s3", region_name=config.get("region", settings["region"]))
+    s3 = aws.boto_session(settings.get("profile"), settings["region"], raw["name"]).client(
+        "s3", region_name=config.get("region", settings["region"])
+    )
     return SharedLock(s3, config["bucket"], raw["name"])
 
 
@@ -189,7 +191,9 @@ class StatusStore:
     @staticmethod
     def _locked(holder: dict) -> DemoError:
         if not holder.get("command"):
-            return DemoError("environment is locked, and its lock cannot be read to say by what. If no run is going, release it with 'suse-demo unlock'.")
+            return DemoError(
+                "environment is locked, and its lock cannot be read to say by what. If no run is going, release it with 'suse-demo unlock'."
+            )
         return DemoError(f"environment is locked by {describe_holder(holder)}. If that run is gone, release it with 'suse-demo unlock'.")
 
 

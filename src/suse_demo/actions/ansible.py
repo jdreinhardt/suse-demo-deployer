@@ -57,9 +57,7 @@ def ensure_collections(base_env: dict[str, str], log) -> None:
         requirements = paths.collections_requirements()
         wanted = {c["name"] for c in (yaml.safe_load(requirements.read_text()) or {}).get("collections", [])}
         env = dict(base_env, ANSIBLE_COLLECTIONS_PATH=_collections_env(base_env))
-        listed = subprocess.run(
-            [_bin("ansible-galaxy"), "collection", "list", "--format", "json"], env=env, capture_output=True, text=True
-        )
+        listed = subprocess.run([_bin("ansible-galaxy"), "collection", "list", "--format", "json"], env=env, capture_output=True, text=True)
         have: set[str] = set()
         if listed.returncode == 0 and listed.stdout.strip():
             for found in json.loads(listed.stdout).values():

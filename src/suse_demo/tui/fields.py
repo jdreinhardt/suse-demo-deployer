@@ -78,7 +78,16 @@ class EntryTable(Vertical):
         event.stop()
         template = self.template or forms.Field("value", (), "map")
         if event.button.has_class("add"):
-            self.app.push_screen(EntryEditor(f"New {self.field.label.lower()} entry", template, template.initial, keyed=self.keyed, taken=set(self.data) if self.keyed else None), self._saved(None))
+            self.app.push_screen(
+                EntryEditor(
+                    f"New {self.field.label.lower()} entry",
+                    template,
+                    template.initial,
+                    keyed=self.keyed,
+                    taken=set(self.data) if self.keyed else None,
+                ),
+                self._saved(None),
+            )
             return
         selected = self._selected()
         if selected is None:
@@ -91,7 +100,17 @@ class EntryTable(Vertical):
             self.refresh_rows()
         else:
             current = self.data[selected] if self.keyed else self.data[int(selected) - 1]
-            self.app.push_screen(EntryEditor(f"{self.field.label}: {selected}", template, current, key=selected if self.keyed else None, keyed=self.keyed, taken=set(self.data) if self.keyed else None), self._saved(selected))
+            self.app.push_screen(
+                EntryEditor(
+                    f"{self.field.label}: {selected}",
+                    template,
+                    current,
+                    key=selected if self.keyed else None,
+                    keyed=self.keyed,
+                    taken=set(self.data) if self.keyed else None,
+                ),
+                self._saved(selected),
+            )
 
     def _saved(self, old: str | None):
         def done(result: list[tuple[str | None, Any]] | None) -> None:
@@ -147,7 +166,10 @@ class KeyValues(Vertical):
             await event.button.parent.remove()
 
     def pairs(self) -> list[tuple[str, str]]:
-        return [(row.query_one(".pair-key", Input).value.strip(), row.query_one(".pair-value", Input).value.strip()) for row in self.query(".pair")]
+        return [
+            (row.query_one(".pair-key", Input).value.strip(), row.query_one(".pair-value", Input).value.strip())
+            for row in self.query(".pair")
+        ]
 
     @property
     def value(self) -> dict[str, str]:
@@ -341,14 +363,29 @@ class FieldInput(Vertical):
             return Input("" if value is None else str(value), classes="control", compact=True)
         if f.kind in ("int", "number"):
             # Blank is fine unless the input must be set; otherwise the box turns red when left empty.
-            return Input("" if value is None else str(value), type="integer" if f.kind == "int" else "number", valid_empty=not f.required, classes="control", compact=True)
+            return Input(
+                "" if value is None else str(value),
+                type="integer" if f.kind == "int" else "number",
+                valid_empty=not f.required,
+                classes="control",
+                compact=True,
+            )
         if f.kind == "bool":
             if f.optional and not f.has_default:
-                return Select([("yes", True), ("no", False)], value=value if isinstance(value, bool) else Select.NULL, allow_blank=True, prompt="(not set)", classes="control", compact=True)
+                return Select(
+                    [("yes", True), ("no", False)],
+                    value=value if isinstance(value, bool) else Select.NULL,
+                    allow_blank=True,
+                    prompt="(not set)",
+                    classes="control",
+                    compact=True,
+                )
             return Checkbox("yes", bool(value), classes="control", compact=True)
         if f.kind == "enum":
             choices = [(str(c), c) for c in f.choices]
-            return Select(choices, value=value if value in f.choices else Select.NULL, allow_blank=not f.required, classes="control", compact=True)
+            return Select(
+                choices, value=value if value in f.choices else Select.NULL, allow_blank=not f.required, classes="control", compact=True
+            )
         if f.kind == "image":
             return ImageInput(f, value, classes="control")
         if f.kind == "list" and (f.picks or f.suggest_from):
@@ -427,7 +464,9 @@ class Form(Vertical):
         general = []
         found: dict[FieldInput, list[str]] = {}
         for path, message in problems:
-            best = max((i for i in inputs if tuple(path[: len(i.field.path)]) == i.field.path), key=lambda i: len(i.field.path), default=None)
+            best = max(
+                (i for i in inputs if tuple(path[: len(i.field.path)]) == i.field.path), key=lambda i: len(i.field.path), default=None
+            )
             if best is None:
                 general.append(message if not path else f"{'.'.join(map(str, path))}: {message}")
             else:

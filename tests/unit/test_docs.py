@@ -49,5 +49,9 @@ def commands(group: click.Group, prefix: str = "") -> set[str]:
 
 def test_readme_lists_every_command():
     block = (REPO / "README.md").read_text().split("### Commands", 1)[1].split("```")[1]
-    listed = {" ".join(line.split()[1:3]) if line.split()[1] == "component" else line.split()[1] for line in block.splitlines() if line.startswith("suse-demo ")}
+    listed = {
+        " ".join(line.split()[1:3]) if line.split()[1] == "component" else line.split()[1]
+        for line in block.splitlines()
+        if line.startswith("suse-demo ")
+    }
     assert listed == commands(cli)

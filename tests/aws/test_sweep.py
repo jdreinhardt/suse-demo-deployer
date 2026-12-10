@@ -34,11 +34,17 @@ def network(env_name: str = "t1") -> dict:
     c.attach_internet_gateway(InternetGatewayId=igw, VpcId=vpc)
     table = c.create_route_table(VpcId=vpc, TagSpecifications=tags("route-table", env_name))["RouteTable"]["RouteTableId"]
     c.associate_route_table(RouteTableId=table, SubnetId=subnet)
-    web = c.create_security_group(GroupName="web", Description="web", VpcId=vpc, TagSpecifications=tags("security-group", env_name))["GroupId"]
+    web = c.create_security_group(GroupName="web", Description="web", VpcId=vpc, TagSpecifications=tags("security-group", env_name))[
+        "GroupId"
+    ]
     db = c.create_security_group(GroupName="db", Description="db", VpcId=vpc, TagSpecifications=tags("security-group", env_name))["GroupId"]
     # Each group refers to the other: neither can go while the other's rule stands.
-    c.authorize_security_group_ingress(GroupId=db, IpPermissions=[{"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "UserIdGroupPairs": [{"GroupId": web}]}])
-    c.authorize_security_group_ingress(GroupId=web, IpPermissions=[{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "UserIdGroupPairs": [{"GroupId": db}]}])
+    c.authorize_security_group_ingress(
+        GroupId=db, IpPermissions=[{"IpProtocol": "tcp", "FromPort": 5432, "ToPort": 5432, "UserIdGroupPairs": [{"GroupId": web}]}]
+    )
+    c.authorize_security_group_ingress(
+        GroupId=web, IpPermissions=[{"IpProtocol": "tcp", "FromPort": 80, "ToPort": 80, "UserIdGroupPairs": [{"GroupId": db}]}]
+    )
     instance = c.run_instances(
         ImageId=any_ami(), MinCount=1, MaxCount=1, SubnetId=subnet, SecurityGroupIds=[web], TagSpecifications=tags("instance", env_name)
     )["Instances"][0]["InstanceId"]
@@ -46,8 +52,21 @@ def network(env_name: str = "t1") -> dict:
         SubnetId=subnet, AllocationId=c.allocate_address(Domain="vpc")["AllocationId"], TagSpecifications=tags("natgateway", env_name)
     )["NatGateway"]["NatGatewayId"]
     volume = c.create_volume(AvailabilityZone=f"{REGION}a", Size=1, TagSpecifications=tags("volume", env_name))["VolumeId"]
-    eni = c.create_network_interface(SubnetId=subnet, Groups=[db], TagSpecifications=tags("network-interface", env_name))["NetworkInterface"]["NetworkInterfaceId"]
-    return {"vpc": vpc, "subnet": subnet, "igw": igw, "table": table, "web": web, "db": db, "instance": instance, "nat": nat, "volume": volume, "eni": eni}
+    eni = c.create_network_interface(SubnetId=subnet, Groups=[db], TagSpecifications=tags("network-interface", env_name))[
+        "NetworkInterface"
+    ]["NetworkInterfaceId"]
+    return {
+        "vpc": vpc,
+        "subnet": subnet,
+        "igw": igw,
+        "table": table,
+        "web": web,
+        "db": db,
+        "instance": instance,
+        "nat": nat,
+        "volume": volume,
+        "eni": eni,
+    }
 
 
 @pytest.fixture
@@ -118,8 +137,12 @@ def test_a_vpcs_own_defaults_are_left_for_the_vpc(env_file):
     """Tagging a VPC's default security group or main route table is easy to do; neither can be deleted on its own."""
     c = ec2()
     vpc = c.create_vpc(CidrBlock="10.0.0.0/16", TagSpecifications=tags("vpc"))["Vpc"]["VpcId"]
-    default_group = c.describe_security_groups(Filters=[{"Name": "vpc-id", "Values": [vpc]}, {"Name": "group-name", "Values": ["default"]}])["SecurityGroups"][0]["GroupId"]
-    main_table = c.describe_route_tables(Filters=[{"Name": "vpc-id", "Values": [vpc]}, {"Name": "association.main", "Values": ["true"]}])["RouteTables"][0]["RouteTableId"]
+    default_group = c.describe_security_groups(
+        Filters=[{"Name": "vpc-id", "Values": [vpc]}, {"Name": "group-name", "Values": ["default"]}]
+    )["SecurityGroups"][0]["GroupId"]
+    main_table = c.describe_route_tables(Filters=[{"Name": "vpc-id", "Values": [vpc]}, {"Name": "association.main", "Values": ["true"]}])[
+        "RouteTables"
+    ][0]["RouteTableId"]
     c.create_tags(Resources=[default_group, main_table], Tags=[{"Key": "demo:env", "Value": "t1"}])
     result = env_file.demo("sweep", "-e", "t1", "--delete", "-y")
     assert f"left security-group {default_group}: a VPC's default security group; it goes with the VPC" in result.output
@@ -223,7 +246,14 @@ def test_a_hosted_zone_goes_with_its_records(env_file):
     zone = route53.create_hosted_zone(Name="t1.test.demo", CallerReference="t1")["HostedZone"]["Id"].split("/")[-1]
     route53.change_resource_record_sets(
         HostedZoneId=zone,
-        ChangeBatch={"Changes": [{"Action": "CREATE", "ResourceRecordSet": {"Name": "web.t1.test.demo", "Type": "A", "TTL": 60, "ResourceRecords": [{"Value": "192.0.2.1"}]}}]},
+        ChangeBatch={
+            "Changes": [
+                {
+                    "Action": "CREATE",
+                    "ResourceRecordSet": {"Name": "web.t1.test.demo", "Type": "A", "TTL": 60, "ResourceRecords": [{"Value": "192.0.2.1"}]},
+                }
+            ]
+        },
     )
     sweeper = run([f"arn:aws:route53:::hostedzone/{zone}"])
     assert not sweeper.failed, sweeper.failed

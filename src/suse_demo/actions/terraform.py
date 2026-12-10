@@ -114,7 +114,14 @@ class Terraform:
             (self.module / "_backend.tf").write_text(self.run.backend.tf_block())
             binary = tofu_binary.path(note=self.run.note)
             code = proc.run(
-                [binary, "init", "-input=false", "-reconfigure", "-no-color", *self.run.backend.init_args(self.run.config.name, self.stage.name)],
+                [
+                    binary,
+                    "init",
+                    "-input=false",
+                    "-reconfigure",
+                    "-no-color",
+                    *self.run.backend.init_args(self.run.config.name, self.stage.name),
+                ],
                 cwd=self.module,
                 env=self._tf_env(),
                 log=self.run.log,

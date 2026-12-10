@@ -190,7 +190,7 @@ def event_action(event: dict) -> str | None:
 
 
 def event_owner(event: dict, env_name: str) -> str | None:
-    """"<component>.<stage>" for a call one of env_name's stages made, "the tool"
+    """ "<component>.<stage>" for a call one of env_name's stages made, "the tool"
     for the tool's own, None for anything else (another environment, the console)."""
     agent = event.get("userAgent", "")
     if found := STAGE_TAG.search(agent):

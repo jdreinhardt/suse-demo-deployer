@@ -67,4 +67,3 @@ def clients(monkeypatch) -> Clients:
 @pytest.fixture
 def project(workspace, tmp_path, monkeypatch) -> Project:
     return Project(workspace, tmp_path, monkeypatch)
-

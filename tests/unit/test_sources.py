@@ -183,7 +183,13 @@ def test_component_root_not_found(tmp_path, layout, subdir):
 def test_pack_is_reproducible_and_leaves_out_local_files(workspace):
     folder = workspace.component(
         script_component("c"),
-        {"terraform/main.tf": "", "terraform/terraform.tfvars": "secret", "terraform/x.tfstate": "{}", ".build/x": "", "run.sh": "#!/bin/sh\n"},
+        {
+            "terraform/main.tf": "",
+            "terraform/terraform.tfvars": "secret",
+            "terraform/x.tfstate": "{}",
+            ".build/x": "",
+            "run.sh": "#!/bin/sh\n",
+        },
     )
     first, digest, name, version = sources.pack(folder, workspace.root / "out1")
     (folder / "run.sh").touch()  # a new mtime changes nothing

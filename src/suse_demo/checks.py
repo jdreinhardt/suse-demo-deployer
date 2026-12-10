@@ -98,7 +98,9 @@ def local(env: Environment, secrets: set[str] | None = None) -> list[Finding]:
             declared |= declared_variables(config.definition.path / stage.spec["module"])
         for name in config.terraform_vars:
             if name not in declared:
-                found.append(Finding("error", f"components.{config.name}.terraform_vars.{name}: no terraform stage of {config.name} declares it"))
+                found.append(
+                    Finding("error", f"components.{config.name}.terraform_vars.{name}: no terraform stage of {config.name} declares it")
+                )
 
     if secrets is None:
         secrets = secrets_needed(env)
@@ -238,10 +240,15 @@ def _image_findings(env: Environment, only: set[str] | None = None) -> list[Find
         private = env.catalog[image].get("sources", {}).get("aws", {}).get("private")
         if parameter not in values:
             hint = " Build it there (harvester-on-aws `make ami`) or pin an AMI with @ami-…." if private else ""
-            found.append(Finding("error", f"image {image} ({arch}) for {users}: SSM parameter {parameter} does not exist in {env.region}.{hint}"))
+            found.append(
+                Finding("error", f"image {image} ({arch}) for {users}: SSM parameter {parameter} does not exist in {env.region}.{hint}")
+            )
         elif private and values[parameter] not in visible:
             found.append(
-                Finding("error", f"image {image} ({arch}) for {users}: {parameter} points at {values[parameter]}, which this account cannot see in {env.region}")
+                Finding(
+                    "error",
+                    f"image {image} ({arch}) for {users}: {parameter} points at {values[parameter]}, which this account cannot see in {env.region}",
+                )
             )
         else:
             name = visible.get(values[parameter], {}).get("Name")
@@ -277,7 +284,11 @@ def permissions(env: Environment, caller_arn: str, only: set[str] | None = None,
         for actions, resource in needs.groups():
             refused.update(aws.simulate(env, principal, actions, [resource] if resource else None))
     except (ClientError, BotoCoreError) as exc:
-        reason = "it may not call iam:SimulatePrincipalPolicy" if isinstance(exc, ClientError) and aws.error_code(exc) == "AccessDenied" else str(exc)
+        reason = (
+            "it may not call iam:SimulatePrincipalPolicy"
+            if isinstance(exc, ClientError) and aws.error_code(exc) == "AccessDenied"
+            else str(exc)
+        )
         return [Finding("warn", f"IAM permissions not checked for {label}: {reason}")]
 
     if not refused:

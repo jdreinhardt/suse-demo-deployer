@@ -96,7 +96,9 @@ class EntryEditor(ModalScreen[list[tuple[str | None, Any]] | None]):
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, title: str, template: forms.Field, value: Any, key: str | None = None, keyed: bool = True, taken: set[str] | None = None):
+    def __init__(
+        self, title: str, template: forms.Field, value: Any, key: str | None = None, keyed: bool = True, taken: set[str] | None = None
+    ):
         super().__init__()
         self.title_, self.template, self.value, self.key, self.keyed, self.taken = title, template, value, key, keyed, taken or set()
         self.batch = keyed and key is None  # a new map entry: there can be several
@@ -110,7 +112,11 @@ class EntryEditor(ModalScreen[list[tuple[str | None, Any]] | None]):
             with VerticalScroll(classes="entry-form"):
                 if self.batch:
                     with Horizontal(classes="row"):
-                        yield Input(placeholder="name" + (", or blank to name it after the image" if self.image_key else ""), id="entry-key", compact=True)
+                        yield Input(
+                            placeholder="name" + (", or blank to name it after the image" if self.image_key else ""),
+                            id="entry-key",
+                            compact=True,
+                        )
                         yield Label(" How many ", classes="count-label")
                         yield Input("1", type="integer", id="entry-count", classes="count", compact=True)
                     yield Label("", id="entry-key-error", classes="error")

@@ -229,7 +229,9 @@ def sweep(r: Reporter, env_name: str, delete: bool = False, yes: bool = False, h
         return "clean"
     resources = [sweep_mod.parse(a) for a in arns]
     kinds = Counter(x.kind or "?" for x in resources)
-    r.out.print(f"{len(arns)} resources still tagged demo:env={env.name} in {env.region} ({', '.join(f'{n} {k}' for k, n in kinds.most_common())}):")
+    r.out.print(
+        f"{len(arns)} resources still tagged demo:env={env.name} in {env.region} ({', '.join(f'{n} {k}' for k, n in kinds.most_common())}):"
+    )
     for arn in sorted(arns):
         r.out.print(f"  {arn}", highlight=False, markup=False)
     if not delete:
@@ -240,7 +242,9 @@ def sweep(r: Reporter, env_name: str, delete: bool = False, yes: bool = False, h
     targets = [x for x in resources if sweep_mod.supported(x)]
     unsupported = [x for x in resources if not sweep_mod.supported(x)]
     if unsupported:
-        r.out.print(f"[yellow]Not deleted by sweep (remove by hand): {', '.join(sorted({x.service + '/' + x.kind for x in unsupported}))}[/yellow]")
+        r.out.print(
+            f"[yellow]Not deleted by sweep (remove by hand): {', '.join(sorted({x.service + '/' + x.kind for x in unsupported}))}[/yellow]"
+        )
     if not targets:
         return "none deletable"
     session = Session(env, r.out)
@@ -269,7 +273,9 @@ def sweep(r: Reporter, env_name: str, delete: bool = False, yes: bool = False, h
             r.out.print(f"  {escape(resource.label)}: {escape(message)}", highlight=False)
     if sweeper.failed or unsupported:
         return "partly"
-    r.out.print(f"[dim]The tagging API can go on listing deleted resources for up to an hour; 'suse-demo sweep -e {escape(env_name)}' filters out the EC2 ones it can confirm are gone.[/dim]")
+    r.out.print(
+        f"[dim]The tagging API can go on listing deleted resources for up to an hour; 'suse-demo sweep -e {escape(env_name)}' filters out the EC2 ones it can confirm are gone.[/dim]"
+    )
     return "deleted"
 
 

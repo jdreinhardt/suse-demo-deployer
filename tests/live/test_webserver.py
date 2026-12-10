@@ -139,7 +139,9 @@ def teardown_recorded(output: str) -> bool:
 
 def test_webserver_up_down_and_permissions(live, workspace, say):
     left = left_running(live)
-    assert not left, f"a previous run left {', '.join(left)}; take it down ('suse-demo down -e {NAME}' or 'suse-demo sweep -e {NAME} --delete') first"
+    assert not left, (
+        f"a previous run left {', '.join(left)}; take it down ('suse-demo down -e {NAME}' or 'suse-demo sweep -e {NAME} --delete') first"
+    )
     started = datetime.now(UTC) - timedelta(minutes=1)
     s3 = live.state.get("backend") == "s3"
     say(f"deploying {NAME} in {live.region} as {live.identity}, state in {live.state.get('backend')}; workspace {workspace.root}")
@@ -193,7 +195,9 @@ def test_webserver_up_down_and_permissions(live, workspace, say):
             if teardown_recorded(checked.output) or time.monotonic() > deadline:
                 break
             time.sleep(120)
-        assert teardown_recorded(checked.output), f"CloudTrail had not recorded the teardown after {CLOUDTRAIL_WAIT // 60} minutes:\n{checked.output}"
+        assert teardown_recorded(checked.output), (
+            f"CloudTrail had not recorded the teardown after {CLOUDTRAIL_WAIT // 60} minutes:\n{checked.output}"
+        )
         assert checked.exit_code == 0, f"calls not listed under permissions:\n{checked.output}"
         parts = sections(checked.output)
         for owner in ("networking", "webserver"):
@@ -220,4 +224,6 @@ def cleanup(workspace, say) -> None:
             if result.exit_code:
                 say(f"cleanup could not delete everything; the env file is in {workspace.root}/envs:\n{result.output}")
     except Exception as exc:  # noqa: BLE001 - reported for a person to finish by hand
-        say(f"cleanup failed ({exc}); the env file is in {workspace.root}/envs. Run 'suse-demo down -e {NAME}' and 'suse-demo sweep -e {NAME} --delete' from there.")
+        say(
+            f"cleanup failed ({exc}); the env file is in {workspace.root}/envs. Run 'suse-demo down -e {NAME}' and 'suse-demo sweep -e {NAME} --delete' from there."
+        )

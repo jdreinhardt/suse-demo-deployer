@@ -211,11 +211,15 @@ class EnvFile:
         end = line + 1
         while end < len(self.lines) and (_is_filler(self.lines[end]) or _inside(self.lines[end], column)):
             end += 1
-        while end - 1 > line and (not self.lines[end - 1].strip() or (_is_filler(self.lines[end - 1]) and _indent(self.lines[end - 1]) <= column)):
+        while end - 1 > line and (
+            not self.lines[end - 1].strip() or (_is_filler(self.lines[end - 1]) and _indent(self.lines[end - 1]) <= column)
+        ):
             end -= 1
         return line, end
 
-    def _render(self, key: str, value: Any, column: int, comment: tuple[int, str] | None = None, flow: bool | None = None, spaced: bool = True) -> list[str]:
+    def _render(
+        self, key: str, value: Any, column: int, comment: tuple[int, str] | None = None, flow: bool | None = None, spaced: bool = True
+    ) -> list[str]:
         """The lines of `key: value` at column. Scalars, and collections that
         were written inline, stay on one line; others are block style."""
         pad = " " * column
@@ -237,7 +241,10 @@ class EnvFile:
         if isinstance(value, list):
             # Sequence items sit seq_offset past their key, not a full mapping indent.
             pad = " " * (column - 2 + self.seq_offset)
-            lines = [line[self.seq_offset :] if line.startswith(" " * self.seq_offset) else line for line in out.getvalue().splitlines(keepends=True)]
+            lines = [
+                line[self.seq_offset :] if line.startswith(" " * self.seq_offset) else line
+                for line in out.getvalue().splitlines(keepends=True)
+            ]
         else:
             lines = out.getvalue().splitlines(keepends=True)
         return [pad + line if line.strip() else line for line in lines]
@@ -322,7 +329,9 @@ class EnvFile:
 
 
 def _small(value: Any) -> bool:
-    return len(_flow(value, True)) <= 60 and not any(isinstance(v, (dict, list)) and v for v in (value.values() if isinstance(value, dict) else value))
+    return len(_flow(value, True)) <= 60 and not any(
+        isinstance(v, (dict, list)) and v for v in (value.values() if isinstance(value, dict) else value)
+    )
 
 
 def _commented(value: Any) -> Any:

@@ -6,6 +6,7 @@ uv pip install --group dev        # pytest, pytest-asyncio, pytest-cov, moto and
 .venv/bin/pytest tests/unit       # one tier
 .venv/bin/pytest --cov=suse_demo       # with coverage
 .venv/bin/ruff check src scripts tests
+.venv/bin/ruff format src scripts tests hatch_build.py
 ```
 
 | Folder | Tier | Needs |

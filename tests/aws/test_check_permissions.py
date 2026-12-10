@@ -40,7 +40,9 @@ def trail(project, clients):
     project.env({"app": {"src": "app"}, "quiet": {"src": "quiet"}}, state={"backend": "s3", "config": {"bucket": "demo-state-test"}})
 
     def give(regional, global_=()):
-        return clients.add("cloudtrail", FakeTrail(list(regional)), "us-east-2"), clients.add("cloudtrail", FakeTrail(list(global_)), "us-east-1")
+        return clients.add("cloudtrail", FakeTrail(list(regional)), "us-east-2"), clients.add(
+            "cloudtrail", FakeTrail(list(global_)), "us-east-1"
+        )
 
     return give
 
@@ -135,4 +137,6 @@ def test_the_period_starts_at_the_first_run_in_the_logs(project, trail):
 @pytest.mark.parametrize("since", ["soon", "2026-13-01"])
 def test_a_bad_since(project, trail, since):
     trail([])
-    assert "give 90m, 6h, 2d or an ISO time" in project.demo("component", "check-permissions", "-e", "t1", "--since", since, expect=1).output
+    assert (
+        "give 90m, 6h, 2d or an ISO time" in project.demo("component", "check-permissions", "-e", "t1", "--since", since, expect=1).output
+    )

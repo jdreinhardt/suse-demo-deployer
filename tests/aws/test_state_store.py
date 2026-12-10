@@ -132,7 +132,10 @@ def test_the_holder_is_read_from_the_bucket(store, env):
 
 def test_an_unreadable_lock_still_refuses(store):
     s3().put_object(Bucket=BUCKET, Key="t1/_demo/lock", Body=b"not json")
-    with pytest.raises(DemoError, match="^environment is locked, and its lock cannot be read to say by what. If no run is going, release it with 'suse-demo unlock'.$"):
+    with pytest.raises(
+        DemoError,
+        match="^environment is locked, and its lock cannot be read to say by what. If no run is going, release it with 'suse-demo unlock'.$",
+    ):
         store.acquire("up")
 
 

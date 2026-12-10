@@ -103,7 +103,9 @@ def left_running(project, lock: dict | None) -> operations.EnvRow:
     status["stages"]["toy-app.configure"]["state"] = "running"
     (project.build() / "status.json").write_text(json.dumps(status))
     if lock is not None:
-        (project.build() / "lock").write_text(json.dumps({"host": socket.gethostname(), "command": "up", "since": "2026-12-09T10:00:00+0000", **lock}))
+        (project.build() / "lock").write_text(
+            json.dumps({"host": socket.gethostname(), "command": "up", "since": "2026-12-09T10:00:00+0000", **lock})
+        )
     (row,) = operations.env_rows(project.root / "envs", Console(file=io.StringIO()))
     return row
 

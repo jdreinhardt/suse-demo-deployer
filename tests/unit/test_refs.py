@@ -21,11 +21,17 @@ def env(workspace):
                 "second": {"after": ["first"], **script(args=["${{ stages.first.outputs.ip }}", "${{ components.base.outputs.vpc }}"])},
             },
             depends_on=["base"],
-            inputs={"size": {"type": "int", "default": 2}, "server.type": {"type": "string", "optional": True}, "tags": {"type": "map", "default": {}}},
+            inputs={
+                "size": {"type": "int", "default": 2},
+                "server.type": {"type": "string", "optional": True},
+                "tags": {"type": "map", "default": {}},
+            },
             secrets={"token": {"description": "t"}},
         )
     )
-    return workspace.load(workspace.env({"base": {"src": "base"}, "app": {"src": "app", "tags": {"a": "b"}}}, secrets={"token": "env:TOKEN"}))
+    return workspace.load(
+        workspace.env({"base": {"src": "base"}, "app": {"src": "app", "tags": {"a": "b"}}}, secrets={"token": "env:TOKEN"})
+    )
 
 
 def context(env, stage_outputs=None, component_outputs=None):

@@ -89,7 +89,14 @@ def live() -> Live:
     # Resolve the credentials with your real HOME and AWS settings (SSO caches
     # live under ~/.aws), then pass them on frozen.
     with pytest.MonkeyPatch.context() as patch:
-        for variable in ("HOME", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        for variable in (
+            "HOME",
+            "AWS_CONFIG_FILE",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+        ):
             if variable in REAL:
                 patch.setenv(variable, REAL[variable])
             else:

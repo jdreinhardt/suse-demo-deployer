@@ -35,7 +35,9 @@ class DemoApp(App):
         for screen in self.screen_stack:
             if isinstance(screen, EnvironmentScreen) and screen.running:
                 asking = self.screen is not screen  # a dialog over it: the run's question
-                self.notify(f"{screen.running} is running; " + ("answer its question first" if asking else "Stop it first"), severity="warning")
+                self.notify(
+                    f"{screen.running} is running; " + ("answer its question first" if asking else "Stop it first"), severity="warning"
+                )
                 return
         self.exit()
 

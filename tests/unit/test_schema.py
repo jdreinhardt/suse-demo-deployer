@@ -67,7 +67,11 @@ def test_field_schema_refuses_bad_definitions(spec, message):
 
 def test_dotted_names_nest_and_required_follows_the_leaves():
     result = schema.object_schema(
-        {"server.type": {"type": "string"}, "server.size": {"type": "int", "default": 1}, "extra.note": {"type": "string", "optional": True}},
+        {
+            "server.type": {"type": "string"},
+            "server.size": {"type": "int", "default": 1},
+            "extra.note": {"type": "string", "optional": True},
+        },
         "c",
     )
     assert result["required"] == ["server"]
@@ -178,7 +182,9 @@ def test_env_names_refused(name):
     assert _problems(name, schema.ENV_SCHEMA["properties"]["name"])
 
 
-@pytest.mark.parametrize(("ref", "ok"), [("env:X_1", True), ("op://v/i/f", True), ("file:~/s", True), ("plaintext", False), ("env:1X", False)])
+@pytest.mark.parametrize(
+    ("ref", "ok"), [("env:X_1", True), ("op://v/i/f", True), ("file:~/s", True), ("plaintext", False), ("env:1X", False)]
+)
 def test_secret_references(ref, ok):
     assert (not _problems({"s": ref}, schema.ENV_SCHEMA["properties"]["secrets"])) is ok
 
@@ -212,7 +218,10 @@ def test_minimal_component_is_valid(minimal):
 @pytest.mark.parametrize(
     ("change", "fragment"),
     [
-        (lambda c: c["stages"]["s"]["action"].update(http={"url": "u"}), "Exactly one of terraform, ansible, script or http; found script, http"),
+        (
+            lambda c: c["stages"]["s"]["action"].update(http={"url": "u"}),
+            "Exactly one of terraform, ansible, script or http; found script, http",
+        ),
         (lambda c: c["stages"]["s"].update(action={}), "found none"),
         (lambda c: c["stages"].update({"Bad": {"action": {"script": {"run": "x"}}}}), "a stage name is lowercase"),
         (lambda c: c["stages"]["s"].update(retry={"timeout": "6 hours"}), "a duration such as 30s"),

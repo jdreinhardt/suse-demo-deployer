@@ -87,10 +87,22 @@ class Home(Screen):
         rows = self.rows
         table.clear()
         for row in rows:
-            table.add_row(row.name if not row.error else row.file.name, self._status(row), row.region, row.components, row.updated, operations.lock_text(row), key=str(row.file))
+            table.add_row(
+                row.name if not row.error else row.file.name,
+                self._status(row),
+                row.region,
+                row.components,
+                row.updated,
+                operations.lock_text(row),
+                key=str(row.file),
+            )
         if keep is not None and str(keep.file) in table.rows:
             table.move_cursor(row=table.get_row_index(str(keep.file)))
-        note = "[dim]Enter opens an environment: its stages, outputs and logs, and its runs.[/dim]" if rows else f"No environment files in {escape(str(self.envs))}/ yet. Press n to make one."
+        note = (
+            "[dim]Enter opens an environment: its stages, outputs and logs, and its runs.[/dim]"
+            if rows
+            else f"No environment files in {escape(str(self.envs))}/ yet. Press n to make one."
+        )
         self.query_one("#home-note", Static).update(note)
         self._detail(self._current())
         table.focus()
@@ -108,7 +120,9 @@ class Home(Screen):
             box.update("")
             return
         if row.error:
-            box.update(f"[red]{escape(row.file.name)} does not load:[/red] {escape(row.error)}\n[dim]Fix the file, or press e to edit it.[/dim]")
+            box.update(
+                f"[red]{escape(row.file.name)} does not load:[/red] {escape(row.error)}\n[dim]Fix the file, or press e to edit it.[/dim]"
+            )
             return
         heading = Text.assemble((row.name, "bold"), "  ", self._status(row), (f"  ·  updated {row.updated}" if row.updated else "", "dim"))
         if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
@@ -123,7 +137,9 @@ class Home(Screen):
         grid.add_column(style="bold")
         grid.add_column()
         for component, stages in by_component.items():
-            line = Text("   ").join(Text(f"● {s.stage.split('.', 1)[1]}", style=operations.STATE_STYLES.get(s.state, "dim")) for s in stages)
+            line = Text("   ").join(
+                Text(f"● {s.stage.split('.', 1)[1]}", style=operations.STATE_STYLES.get(s.state, "dim")) for s in stages
+            )
             grid.add_row(component, line)
         legend = Text("   ").join(Text(f"● {state}", style=style) for state, style in operations.STATE_STYLES.items() if state != "skipped")
         box.update(Group(heading, Text(""), grid, Text(""), legend))

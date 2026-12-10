@@ -69,7 +69,15 @@ def test_an_action_needed_on_two_resources_is_needed_on_any():
 def test_policy_statements(env):
     document = permissions.policy(env, permissions.needed(env, for_policy=True))
     statements = {s["Sid"]: s for s in document["Statement"]}
-    assert set(statements) == {"DemoRegional", "DemoGlobal", "DemoRoles", "DemoInstanceProfiles", "DemoServiceLinkedRoles", "DemoStateBucket", "DemoStateObjects"}
+    assert set(statements) == {
+        "DemoRegional",
+        "DemoGlobal",
+        "DemoRoles",
+        "DemoInstanceProfiles",
+        "DemoServiceLinkedRoles",
+        "DemoStateBucket",
+        "DemoStateObjects",
+    }
     regional = statements["DemoRegional"]
     assert regional["Condition"] == {"StringEquals": {"aws:RequestedRegion": "us-east-2"}}
     assert "ec2:RunInstances" in regional["Action"]

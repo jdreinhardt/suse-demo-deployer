@@ -36,6 +36,7 @@ Read before changing things:
 uv venv && uv pip install -e . --group dev
 .venv/bin/pytest                      # every tier but live; about 3 minutes
 .venv/bin/ruff check src tests scripts
+.venv/bin/ruff format src tests scripts hatch_build.py   # --check to only look
 uv build --wheel                      # then check what went in (below)
 ```
 

@@ -22,7 +22,13 @@ REF = re.compile(r"\$\{\{\s*([^{}]*?)\s*\}\}")
 SEGMENT = r"[A-Za-z0-9_][A-Za-z0-9_-]*"
 EXPR = re.compile(rf"^{SEGMENT}(\.{SEGMENT})*$")
 NAMESPACES = ("inputs", "env", "secrets", "stages", "components", "catalog", "paths")
-ENV_KEYS = {"name": None, "aws": {"region", "profile", "keypair", "private_key"}, "network": {"domain", "admin_cidrs"}, "tags": None, "state": None}
+ENV_KEYS = {
+    "name": None,
+    "aws": {"region", "profile", "keypair", "private_key"},
+    "network": {"domain", "admin_cidrs"},
+    "tags": None,
+    "state": None,
+}
 
 
 class Unavailable(DemoError):

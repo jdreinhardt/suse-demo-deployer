@@ -22,7 +22,21 @@ ENV_NAME_PATTERN = r"^[a-z]([a-z0-9-]{0,9}[a-z0-9])?$"
 SECRET_REF_PATTERN = r"^(env:[A-Za-z_][A-Za-z0-9_]*|op://.+|file:.+)$"
 CIDR_PATTERN = r"^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$"
 
-FIELD_KEYS = {"type", "default", "optional", "description", "items", "values", "properties", "min", "max", "images", "only_with", "suggestions", "suggest_from"}
+FIELD_KEYS = {
+    "type",
+    "default",
+    "optional",
+    "description",
+    "items",
+    "values",
+    "properties",
+    "min",
+    "max",
+    "images",
+    "only_with",
+    "suggestions",
+    "suggest_from",
+}
 TYPES = {"string", "int", "number", "bool", "list", "map", "object", "enum", "image"}
 
 
@@ -83,7 +97,9 @@ def field_schema(spec: dict, where: str) -> dict:
         raise ValueError(f"{where}: suggestions is a file in the component's folder, for a list, map or string")
     if "suggest_from" in spec:
         refs_ = spec["suggest_from"]
-        if not isinstance(refs_, list) or not all(isinstance(r, str) and re.match(r"^[a-z][a-z0-9_-]*\.[a-z_][a-z0-9_.]*$", r) for r in refs_):
+        if not isinstance(refs_, list) or not all(
+            isinstance(r, str) and re.match(r"^[a-z][a-z0-9_-]*\.[a-z_][a-z0-9_.]*$", r) for r in refs_
+        ):
             raise ValueError(f"{where}: suggest_from must be a list of <component>.<input>")
     if "min" in spec:
         schema["minItems" if kind == "list" else "minimum"] = spec["min"]
@@ -186,7 +202,11 @@ ENV_SCHEMA: dict[str, Any] = {
             "required": ["domain", "admin_cidrs"],
             "properties": {
                 "domain": {"type": "string"},
-                "admin_cidrs": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": CIDR_PATTERN, "description": "a CIDR such as 203.0.113.4/32"}},
+                "admin_cidrs": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "string", "pattern": CIDR_PATTERN, "description": "a CIDR such as 203.0.113.4/32"},
+                },
             },
         },
         "secrets": {
@@ -433,7 +453,10 @@ COMPONENT_SCHEMA: dict[str, Any] = {
                 "required": ["action"],
                 "properties": {
                     "description": {"type": "string"},
-                    "before": {**_STAGE_REFS, "description": "Run just before these stages of this component are destroyed (default: before any of them)"},
+                    "before": {
+                        **_STAGE_REFS,
+                        "description": "Run just before these stages of this component are destroyed (default: before any of them)",
+                    },
                     "best_effort": {"type": "boolean", "description": "A failure is reported but does not stop the teardown"},
                     "action": _ACTION,
                 },
@@ -471,9 +494,7 @@ def _format_checker(catalog_keys: set[str]) -> jsonschema.FormatChecker:
             return True
         match = re.match(IMAGE_PATTERN, value)
         if not match:
-            raise ValueError(
-                f"{value!r} is not <image>[:<arch>][@<ami id>] (arch: x86_64, amd64, amd, arm64, aarch64 or arm)"
-            )
+            raise ValueError(f"{value!r} is not <image>[:<arch>][@<ami id>] (arch: x86_64, amd64, amd, arm64, aarch64 or arm)")
         if match.group(1) not in catalog_keys:
             raise ValueError(f"{match.group(1)!r} is not in the image catalog; known: {', '.join(sorted(catalog_keys))}")
         return True

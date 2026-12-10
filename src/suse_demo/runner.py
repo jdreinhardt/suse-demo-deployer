@@ -114,7 +114,11 @@ class Session:
             self.on_status(stage_id, None)
 
     def deployed_components(self) -> set[str]:
-        return {sid.split(".")[0] for sid, s in self.status.get("stages", {}).items() if s.get("state") in ("done", "running", "failed", "interrupted")}
+        return {
+            sid.split(".")[0]
+            for sid, s in self.status.get("stages", {}).items()
+            if s.get("state") in ("done", "running", "failed", "interrupted")
+        }
 
     # --- Outputs and references ---
 
