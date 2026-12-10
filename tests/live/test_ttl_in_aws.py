@@ -2,12 +2,14 @@
 expires a CodeBuild build tears the environment down with nobody at the
 laptop; then down removes what the build leaves behind.
 
-The environment is one SSM parameter (components/ttl-probe), which costs
-nothing; the build costs a cent or two. It needs a borrowed environment with
-s3 state, and takes 15 to 25 minutes: a 5-minute TTL, then a build that
-installs the tool, OpenTofu and the AWS provider before it destroys
-anything. Whatever happens, it ends with down, the TTL's pieces removed, and
-a sweep of anything still tagged demo:env=livettl.
+The environment is the bundled networking component (a VPC, a NAT gateway,
+a private DNS zone) and one SSM parameter (components/ttl-probe), a path:
+component the build can only have from the snapshot. So the build destroys
+real infrastructure with its own role's permissions, from a bundled and an
+external component. About 20 to 30 minutes, mostly waiting, and a few cents:
+the NAT gateway for that long, and the build. It needs a borrowed
+environment with s3 state. Whatever happens, it ends with down, the TTL's
+pieces removed, and a sweep of anything still tagged demo:env=livettl.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from suse_demo.model import load_environment
 NAME = "livettl"
 PROBE = Path(__file__).resolve().parent / "components" / "ttl-probe"
 PARAMETER = f"/{NAME}/ttl-probe"
-TTL = "5m"
+TTL = "10m"  # longer than up takes, so the build does not wait on up's lock
 BUILD_WAIT = 30 * 60  # after the expiry: the schedule fires, the build installs and destroys
 POLL = 60
 
@@ -52,7 +54,7 @@ def write_env(workspace, live) -> Path:
         "tags": live.tags,
         "ttl": {"after": TTL, "teardown": "aws"},
         "network": {"domain": f"{NAME}.demo", "admin_cidrs": live.admin_cidrs},
-        "components": {"ttl-probe": {"source": f"path:{PROBE}"}},
+        "components": {"networking": {}, "ttl-probe": {"source": f"path:{PROBE}"}},
     }
     raw = {k: v for k, v in raw.items() if v}
     path = workspace.root / "envs" / f"{NAME}.yaml"
@@ -115,6 +117,11 @@ def log_tail(live, location: str | None, lines: int = 80) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
+def vpcs(live) -> list[str]:
+    tagged = [{"Name": "tag:demo:env", "Values": [NAME]}]
+    return [v["VpcId"] for v in boto3.client("ec2", region_name=live.region).describe_vpcs(Filters=tagged)["Vpcs"]]
+
+
 def done_stages(output: str) -> set[str]:
     return {line.split()[0] for line in output.splitlines() if len(line.split()) > 1 and line.split()[1] == "done"}
 
@@ -122,7 +129,7 @@ def done_stages(output: str) -> set[str]:
 def test_a_build_in_aws_tears_an_expired_environment_down(live, workspace, say):
     if live.state.get("backend") != "s3":
         pytest.skip("teardown: aws needs s3 state: borrow an environment whose state: is s3")
-    assert not parameter_exists(live), f"a previous run left {PARAMETER}; run 'suse-demo down -e {NAME}' first"
+    assert not parameter_exists(live) and not vpcs(live), f"a previous run left {NAME} running; run 'suse-demo down -e {NAME}' first"
     path = write_env(workspace, live)
     finished = False
     try:
@@ -130,10 +137,10 @@ def test_a_build_in_aws_tears_an_expired_environment_down(live, workspace, say):
         say("validate")
         assert "a build in AWS tears livettl down when it expires" in demo("validate", "-e", NAME).output
 
-        say(f"up, with ttl: {TTL} (teardown: aws)")
+        say(f"up: networking and the probe, with ttl: {TTL} (teardown: aws); about 3 minutes")
         up = demo("up", "-e", NAME)
         assert "Teardown in AWS scheduled for" in up.output, up.output
-        assert parameter_exists(live)
+        assert parameter_exists(live) and vpcs(live)
         expires = datetime.fromisoformat(record(live)["expires"].replace("Z", "+00:00"))
         assert {f"role {NAME}-ttl-teardown", f"project {NAME}-ttl", f"schedule {NAME}-ttl"} <= set(pieces(live))
         assert "teardown scheduled in AWS" in demo("validate", "-e", NAME).output
@@ -147,7 +154,7 @@ def test_a_build_in_aws_tears_an_expired_environment_down(live, workspace, say):
         assert last["result"] == "destroyed", f"the teardown {last['result']}: {last.get('message')}\n{log_tail(live, last.get('log'))}"
         say(f"torn down by the build; its log is {last.get('log')}")
 
-        assert not parameter_exists(live)
+        assert not parameter_exists(live) and not vpcs(live)
         assert done_stages(demo("status", "-e", NAME).output) == set()
         shown = demo("ttl", "show", "-e", NAME).output
         assert "was torn down in AWS" in shown and f"'suse-demo down -e {NAME}' removes them" in shown, shown
