@@ -75,5 +75,16 @@ S3 backend the test also plays a second machine. It refuses to start while
 anything of `livetest` still runs, and after a failure it takes everything
 down and sweeps; if that fails too, it prints where the environment file is.
 
+`test_ttl_in_aws.py` checks a TTL with `teardown: aws` end to end: `up`
+with a 5-minute TTL schedules the teardown, a CodeBuild build in your account
+destroys the environment once it expires, and `down` removes the roles,
+project and snapshot the build leaves. Its environment, `livettl`, is a
+single SSM parameter (`live/components/ttl-probe`), so it costs a cent or
+two of build time. It needs a borrowed environment with S3 state, and is
+skipped otherwise. It takes 15 to 25 minutes, mostly waiting; the build
+runs as its own role, so only the `up` and `down` at either end use your
+credentials. Run it alone with `-k ttl_in_aws`. When the build fails, the
+test prints the end of its log.
+
 The plan, and what each tier covers, is in
 [docs/DESIGN.md](../docs/DESIGN.md#before-phase-4-loose-ends-then-a-test-suite).

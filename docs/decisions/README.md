@@ -14,6 +14,7 @@ few lines at the spot it applies and points here.
 | [0005](0005-harvester-vip-controller-role.md) | A small instance role for Harvester's VIP controller | `harvester` |
 | [0006](0006-liz-installed-with-helm.md) | Liz is installed with helm, not Rancher's catalog | `liz` |
 | [0007](0007-longhorn-host-packages-first.md) | Longhorn's host packages go in before the clusters exist | `rancher` |
+| [0008](0008-ttl-teardown-in-codebuild.md) | A TTL teardown runs in CodeBuild, with pieces per environment | `ttl` |
 
 A new record takes the next number, and the same headings: Context,
 Decision, Consequences. Records are not rewritten when a decision changes; a

@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../../../docs/component.schema.json
+#
+# What the live TTL test deploys: one SSM parameter, which costs nothing, so
+# the test can watch a build in AWS tear it down. It still runs OpenTofu
+# with the AWS provider, as every real component's teardown does.
+name: ttl-probe
+version: 0.1.0
+requires_tool: ">=0.1"
+description: One SSM parameter, for the live test of a TTL teardown in AWS
+providers: [aws]
+
+permissions:
+  ssm: [PutParameter, GetParameter, GetParameters, DeleteParameter, DescribeParameters,
+    AddTagsToResource, RemoveTagsFromResource, ListTagsForResource]
+
+stages:
+  parameter:
+    description: One SSM parameter, tagged demo:env
+    action:
+      terraform:
+        module: terraform
+
+show:
+  Parameter: ${{ stages.parameter.outputs.name }}

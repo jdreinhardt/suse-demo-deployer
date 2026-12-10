@@ -1,8 +1,8 @@
 """What a teardown away from this machine runs, and the hashes that approve it.
 
-A TTL teardown in AWS (see docs/ttl-plan.md) cannot use this machine's files
-or its trust.json. So when the TTL is applied, the tool writes a snapshot of
-everything the teardown will run:
+A TTL teardown in AWS (see "Lifetimes" in docs/DESIGN.md) cannot use this
+machine's files or its trust.json. So when the TTL is applied, the tool
+writes a snapshot of everything the teardown will run:
 
   suse_demo_deployer-<version>-py3-none-any.whl
                      the tool as it runs here, bundled components included,

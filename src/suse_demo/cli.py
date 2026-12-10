@@ -701,7 +701,7 @@ def ttl_down(env_name: str | None, folder: Path, yes: bool, verbose: bool) -> No
         sys.exit(1)
 
 
-# Internal: what a teardown in AWS runs (docs/ttl-plan.md). Hidden from --help.
+# Internal: what a teardown in AWS runs ("Lifetimes" in docs/DESIGN.md). Hidden from --help.
 
 
 @ttl.command(name="snapshot", hidden=True)

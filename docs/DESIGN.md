@@ -572,6 +572,103 @@ written into `.build/`, Terraform variable files or logs. Credentials that
 components generate (the MLM and Rancher admin passwords) are stage outputs,
 shown by `suse-demo outputs`.
 
+## Lifetimes (TTL)
+
+A demo left running after an event costs money until someone notices. An
+environment can be given a lifetime, and when it runs out the environment is
+destroyed, even if nobody is at a laptop. Without one it runs until someone
+runs `down`.
+
+```yaml
+ttl: 8h                      # 30m, 8h, 2d, 1d12h
+
+ttl:                         # the long form
+  after: 2d
+  teardown: local            # aws (the default with s3 state) or local
+```
+
+**Applied once.** The `up` that finds no expiry recorded applies `ttl:`: the
+first deploy, or the first `up` after `ttl:` was added. The expiry counts from
+the start of that `up`. After that, edits to the file are only warned about;
+`suse-demo ttl extend` moves the expiry and `suse-demo ttl clear` removes it.
+A safety net should not change, or vanish, through an edit nobody connected
+with it. `ttl clear` leaves a cleared record, so the next `up` does not put
+the TTL back while the file still says `ttl:`; once an `up` sees the file
+without it, the record goes, and adding `ttl:` later applies it again. A full
+`down` removes the record, so the next deploy is a first deploy.
+
+**The record** is `ttl.json` beside the status (`<env>/_demo/ttl.json`), not
+part of `status.json`: a run rewrites the status whole each time a stage
+moves, which would undo a `ttl extend` made while it runs. `migrate-state`
+carries it over.
+
+**Who tears it down** is `teardown`:
+
+- **`local`.** Nothing is created in AWS. `suse-demo ttl down` destroys every
+  expired environment in `envs/`; run it by hand or from a scheduler of your
+  own. `validate`, `list` and `ttl show` say that nothing else will.
+- **`aws`** needs the s3 backend, since a build in AWS cannot read state on a
+  laptop. At expiry a one-off EventBridge schedule starts a CodeBuild build,
+  which runs `suse-demo ttl teardown`. Why CodeBuild, and why the pieces are
+  per environment: [decision 0008](decisions/0008-ttl-teardown-in-codebuild.md).
+
+**What runs is what was approved.** Nothing in the build is trusted because
+it sits in the bucket. Each `up` (after its trust check) and each `ttl
+extend` writes a snapshot of what a teardown would run (`snapshot.py`) to
+`<env>/_demo/ttl/snapshot/`:
+
+- the tool as a wheel, built from this install's own files and metadata, so
+  the build runs the version that deployed and components' `requires_tool`
+  checks still hold;
+- `constraints.txt`, the exact dependency versions installed here;
+- the environment file;
+- each non-bundled component as deployed, an archive of exactly the files
+  its content hash covers. This covers `path:` components, which AWS cannot
+  reach, and private git repositories, which would need credentials;
+- `snapshot.json`: the environment, the tool's version, the Python it was
+  built with, and each component's content hash.
+
+Archives are built the same way every time and hold no time, so an unchanged
+environment gives the same hashes and an `up` that changes nothing sends
+nothing. The sha256 of every file goes into the schedule's input. The build
+checks the wheel and the constraints against those hashes in its buildspec,
+before pip reads either; the tool then checks every file, refuses an archive
+that would write outside its folder or does not unpack to its deployed hash,
+and resolves each component to its unpacked folder. That is the rule a
+laptop applies, run only approved content, with the approval carried by the
+schedule instead of `trust.json`. Changing the hashes needs permission to
+edit the schedule or start the build, and anyone with that could destroy the
+environment anyway.
+
+**The teardown** ignores `aws.profile` (the build's role is the credential),
+needs no SSH key, and refuses an environment whose teardown needs secrets or
+runs a playbook; `validate` reports both, and that `teardown: local` works. It
+checks the expiry before taking the run lock and again after, so a `ttl
+extend` made meanwhile wins; it waits up to 30 minutes for a lock another run
+holds and never forces it. Its outcome goes into the record as `last_run`,
+with the log's location (`<env>/_demo/ttl/logs/` in the bucket), and `ttl
+show`, `status`, `validate` and the TUI report a refusal or failure. A failed
+teardown is not retried; the user runs `down` or `sweep`.
+
+**What it leaves.** A build cannot delete the role it runs as, so after a
+teardown in AWS the two roles, the CodeBuild project and the files under
+`<env>/_demo/ttl/` remain. They cost nothing. The record stays, marked torn
+down, so `ttl show`, `status`, `list` and `validate` say they are there:
+`down` removes them all and the record, `sweep` the roles and the project,
+and deploying again reuses them.
+
+**Permissions.** For an environment with `teardown: aws`, `permissions.needed`
+adds what `up`, `extend`, `clear` and `down` call, as "the TTL": creating,
+updating and deleting roles named `<env>-*` (the components' own rule), the
+project `<env>-ttl` and the schedule `default/<env>-ttl`. `validate` and `up`
+simulate them with the rest. Without them `up` stops before deploying and
+names both ways on; it never falls back to local teardown by itself, since an
+environment that looks protected must be.
+
+**Open questions.** Whether one automatic retry of a failed teardown is worth
+its cost; and a warning before expiry, which today only `ttl show` and `list`
+give when asked.
+
 ## Phases
 
 ### Phase 0: fixes (no structural change) — done
@@ -1132,10 +1229,6 @@ stay CLI-only; the dashboard names them.
   to be worth listing.
 - **Cost estimate** in `suse-demo plan`, from instance counts, types and the PAYG
   licence charge.
-- **Automatic teardown** after a set time (a `ttl` in the environment file)
-  for environments left running after an event: see
-  [ttl-plan.md](ttl-plan.md). The TTL itself and `suse-demo ttl` are built;
-  the teardown in AWS is not.
 - **Other cloud providers.** The image catalog is already shaped for it:
   fields true of the OS sit beside a `sources` block keyed by provider (see
   [catalog/README.md](../catalog/README.md)), so a new cloud adds entries
