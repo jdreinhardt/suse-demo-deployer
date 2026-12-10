@@ -108,7 +108,9 @@ ttl:
   It needs the IAM rights to create those roles (named `<env>-*`, like the
   components' own), and CodeBuild and Scheduler rights on that project and
   schedule. `suse-demo permissions -e <name>` lists them under "the TTL",
-  and `validate` and `up` check them. Without them `up` stops before
+  and `validate` and `up` check them. They stay listed and checked while a
+  teardown is scheduled or its leftovers remain, even once `ttl:` has left
+  the file, since `ttl clear` and `down` still need them. Without them `up` stops before
   deploying anything and says so: it never falls back to local teardown by
   itself. An environment whose teardown needs secrets or runs a playbook
   cannot be torn down this way, and `validate` says to use `teardown: local`.
@@ -217,8 +219,8 @@ boundary and any Organizations SCPs, for the environment's region.
   - the state bucket's actions on the bucket and `<env>/*` in it;
   - what the check itself and `suse-demo sweep` call.
 
-  All components together come to about 5,300 of the 6,144 characters a
-  managed policy may hold; the command warns when a policy is too long, and
+  All components together come to about 5,400 of the 6,144 characters a
+  managed policy may hold (5,800 with a TTL torn down in AWS); the command warns when a policy is too long, and
   one per component (`suse-demo permissions -e <name> eks --policy`) can be
   attached side by side. IAM Access Analyzer still warns about the wildcards
   in the `iam:PassRole` and `iam:CreateServiceLinkedRole` resources.

@@ -1,6 +1,8 @@
 """validate's AWS checks: IAM through the policy simulator, the key pair,
 quotas, images and the state bucket."""
 
+import json
+
 import boto3
 import pytest
 from botocore.exceptions import ClientError
@@ -323,3 +325,44 @@ def test_a_private_image_must_be_built_in_the_region(make_env, remote):
     assert "points at ami-0123456789abcdef0, which this account cannot see in us-east-2" in unseen
     ssm.put_parameter(Name="/harvester/ami/amd64/latest", Value=an_ami("harvester-v1.5"), Type="String", Overwrite=True)
     assert any(m.startswith("image harvester (x86_64): ami-") and m.endswith("(harvester-v1.5)") for m in by_level(remote(env), "ok"))
+
+
+# --- A TTL's actions -----------------------------------------------------------------
+
+TTL_BUCKET = "my-demos-tf-states"
+
+
+def ttl_record(**fields) -> None:
+    """A TTL record in the state bucket, as up writes it."""
+    s3 = boto3.client("s3")
+    s3.create_bucket(Bucket=TTL_BUCKET, CreateBucketConfiguration={"LocationConstraint": "us-east-2"})
+    record = {"after": "8h", "teardown": "aws", "applied": "2026-12-10T09:00:00Z", "expires": "2026-12-10T17:00:00Z", **fields}
+    s3.put_object(Bucket=TTL_BUCKET, Key="t1/_demo/ttl.json", Body=json.dumps(record).encode())
+
+
+@pytest.mark.parametrize(
+    ("record", "checked"),
+    [
+        ({}, True),  # still scheduled: up refreshes it, and clear and down remove it
+        ({"last_run": {"at": "2026-12-10T17:04:00Z", "result": "destroyed", "message": ""}}, True),  # down removes the leftovers
+        ({"cleared": "2026-12-10T10:00:00Z"}, False),  # ttl clear removed it all
+        (None, False),
+    ],
+)
+def test_a_ttl_left_in_aws_is_checked_after_ttl_leaves_the_file(make_env, clients, record, checked):
+    env = make_env(state={"backend": "s3", "config": {"bucket": TTL_BUCKET}})  # no ttl: in the file
+    if record is not None:
+        ttl_record(**record)
+    fake = clients.add("iam", FakeIAM(decisions={"scheduler:CreateSchedule": ("implicitDeny", {})}))
+    found = checks.permissions(env, CALLER)
+    asked = {action for call in fake.calls for action in call["ActionNames"]}
+    assert ("scheduler:DeleteSchedule" in asked) is checked
+    errors = [f.message for f in found if f.level == "error"]
+    assert any("the TTL needs" in m and "scheduler:CreateSchedule" in m for m in errors) is checked
+
+
+def test_the_ttl_in_the_file_is_checked_before_there_is_a_record(make_env, clients):
+    env = make_env(state={"backend": "s3", "config": {"bucket": TTL_BUCKET}}, ttl="8h")
+    fake = clients.add("iam", FakeIAM())
+    checks.permissions(env, CALLER)  # the bucket does not exist yet: no record to read
+    assert "codebuild:CreateProject" in {action for call in fake.calls for action in call["ActionNames"]}

@@ -198,6 +198,16 @@ def test_the_ttl_actions_are_checked_and_written_into_a_policy(scripted):
     assert "iam:PassRole" in by_sid["DemoRoles"]["Action"] and by_sid["DemoRoles"]["Resource"] == "arn:aws:iam::*:role/t1-*"
 
 
+def test_the_ttl_actions_stay_listed_while_a_teardown_is_scheduled_without_ttl_in_the_file(scripted):
+    scripted.trusted_up()
+    path = scripted.root / "envs" / "t1.yaml"
+    path.write_text(path.read_text().replace("ttl: 8h\n", ""))
+    assert "ttl:" not in path.read_text()
+    assert "the TTL (17)" in scripted.demo("permissions", "-e", "t1").output  # ttl clear and down still need them
+    scripted.demo("ttl", "clear", "-e", "t1")
+    assert "the TTL" not in scripted.demo("permissions", "-e", "t1").output
+
+
 def test_moving_the_state_to_a_laptop_removes_the_teardown_in_aws(scripted):
     scripted.trusted_up()
     out = scripted.demo("migrate-state", "-e", "t1", "--to", "local", "-y").output

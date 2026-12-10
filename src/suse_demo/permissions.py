@@ -106,15 +106,34 @@ def partition(region: str) -> str:
     return "aws"
 
 
+def ttl_in_aws(env: Environment, record: dict | None = None) -> bool:
+    """Whether env has, or is to have, a TTL's pieces in AWS (ttl_aws.py): its
+    file asks for teardown: aws, or its TTL record (ttl.json, as a dict) says a
+    teardown in AWS is still scheduled or left its pieces behind. Either way
+    up, ttl extend, ttl clear or down acts on them. A cleared record does not
+    count: ttl clear removed them."""
+    if env.backend != "s3":
+        return False
+    if env.ttl is not None and env.ttl.teardown == "aws":
+        return True
+    return bool(record) and record.get("teardown") == "aws" and not record.get("cleared")
+
+
 def needed(
-    env: Environment, names: list[str] | set[str] | None = None, for_policy: bool = False, account: str = "*", ttl: bool = True
+    env: Environment,
+    names: list[str] | set[str] | None = None,
+    for_policy: bool = False,
+    account: str = "*",
+    ttl: bool | None = None,
 ) -> Needs:
     """What the components in names (default: every enabled one) and the tool need.
 
     for_policy adds what a policy should grant but a check should not ask
     about (see POLICY_ONLY_ACTIONS). account goes in IAM ARNs: a policy can use
-    "*", the simulator needs the real one. ttl adds what a TTL with teardown:
-    aws needs, for an environment that has one."""
+    "*", the simulator needs the real one. ttl says whether to add what a TTL
+    with teardown: aws needs: by default, when the file asks for one; callers
+    that have the TTL record pass ttl_in_aws(env, record), which also covers
+    a teardown still scheduled after ttl: left the file."""
     part = partition(env.region)
     iam = f"arn:{part}:iam::{account}"
     needs = Needs()
@@ -136,7 +155,7 @@ def needed(
         for owner, actions in POLICY_ONLY_ACTIONS.items():
             for action in actions:
                 needs.add(action, owner)
-    if ttl and env.ttl is not None and env.ttl.teardown == "aws" and env.backend == "s3":
+    if (ttl_in_aws(env) if ttl is None else ttl) and env.backend == "s3":
         for action in TTL_ROLE_ACTIONS:
             needs.add(action, "the TTL", f"{iam}:role/{env.name}-*", "DemoRoles")
         for action in TTL_PROJECT_ACTIONS:

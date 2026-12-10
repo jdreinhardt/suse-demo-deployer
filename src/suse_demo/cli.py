@@ -757,7 +757,9 @@ def permissions_cmd(env_name: str, components: tuple[str, ...], as_policy: bool)
     if unknown:
         raise DemoError(f"{', '.join(unknown)} not in {env.file}")
     names = graph.with_dependencies(env, list(components)) if components else list(env.enabled())
-    needs = permissions_mod.needed(env, set(names), for_policy=as_policy)
+    # This machine's copy of the TTL record, since this needs no AWS access.
+    ttl = permissions_mod.ttl_in_aws(env, backend_mod.cached_ttl(env.paths.ttl))
+    needs = permissions_mod.needed(env, set(names), for_policy=as_policy, ttl=ttl)
     if as_policy:
         document = permissions_mod.policy(env, needs)
         click.echo(json.dumps(document, indent=2))

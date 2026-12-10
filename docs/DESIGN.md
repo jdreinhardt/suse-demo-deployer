@@ -661,7 +661,10 @@ and deploying again reuses them.
 adds what `up`, `extend`, `clear` and `down` call, as "the TTL": creating,
 updating and deleting roles named `<env>-*` (the components' own rule), the
 project `<env>-ttl` and the schedule `default/<env>-ttl`. `validate` and `up`
-simulate them with the rest. Without them `up` stops before deploying and
+simulate them with the rest. They are added when the file asks for
+`teardown: aws`, and also while the record says a teardown in AWS is
+scheduled or left its pieces, so removing `ttl:` from the file does not hide
+what `ttl clear` and `down` still need (`permissions.ttl_in_aws`). Without them `up` stops before deploying and
 names both ways on; it never falls back to local teardown by itself, since an
 environment that looks protected must be.
 

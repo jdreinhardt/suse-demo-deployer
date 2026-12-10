@@ -267,6 +267,18 @@ def _chosen(env: Environment, only: set[str] | None):
 SHOWN = 8  # refused actions listed per component before "and N more"
 
 
+def _ttl_in_aws(env: Environment) -> bool:
+    """permissions_mod.ttl_in_aws, from the TTL record in the state backend, or
+    this machine's copy of it when the backend cannot be read."""
+    if env.backend != "s3":
+        return False
+    try:
+        record = backend.Backend(env).store().load_ttl()
+    except Exception:  # noqa: BLE001 - the copy is the best left; the check itself reports AWS trouble
+        record = backend.cached_ttl(env.paths.ttl)
+    return permissions_mod.ttl_in_aws(env, record)
+
+
 def permissions(env: Environment, caller_arn: str, only: set[str] | None = None, principal: str | None = None) -> list[Finding]:
     """Whether the caller (or principal, an IAM user or role ARN) may run the AWS
     actions the chosen components and the tool need, by the IAM policy simulator."""
@@ -280,7 +292,7 @@ def permissions(env: Environment, caller_arn: str, only: set[str] | None = None,
         return [Finding("ok", "IAM: the root user may run every action")]
     label = principal.rsplit("/", 1)[-1]
 
-    needs = permissions_mod.needed(env, set(_chosen(env, only)), account=caller_arn.split(":")[4])
+    needs = permissions_mod.needed(env, set(_chosen(env, only)), account=caller_arn.split(":")[4], ttl=_ttl_in_aws(env))
 
     refused: dict[str, str] = {}
     try:
