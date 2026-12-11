@@ -225,27 +225,43 @@ def build(sources: Iterable[str], read: Callable[[str], Iterable[str]] | None = 
     """A table from the named sources, read with read (the network by default)."""
     read = read or fetch
     sections: dict = {}
-    published = []
+    dates: dict[str, str] = {}
     for source in sorted(set(sources)):
         say(f"reading {SOURCES[source]}")
         meta, found = rows(read(SOURCES[source]))
         sections.update(EXTRACT[source](found))
         if meta.get("Publication Date"):
-            published.append(meta["Publication Date"])
+            dates[source] = meta["Publication Date"]
     return {
         "region": REGION,
-        "published": max(published) if published else datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "published": max(dates.values()) if dates else datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "note": "On-demand prices from AWS's public Price List. Written by 'suse-demo prices update'; do not edit.",
+        "source_dates": dates,  # each file's own Publication Date, so a newer one of any is seen
         "sections": sections,
     }
+
+
+def published_dates(sources: Iterable[str], read: Callable[[str], Iterable[str]] | None = None) -> dict[str, str]:
+    """Each source's Publication Date, from the first lines of its file only:
+    a quick way to see whether AWS has published newer prices."""
+    read = read or fetch
+    dates: dict[str, str] = {}
+    for source in sorted(set(sources)):
+        lines = read(SOURCES[source])
+        meta, _ = rows(lines)
+        if close := getattr(lines, "close", None):
+            close()  # stop the download: the header is all that is wanted
+        dates[source] = meta.get("Publication Date", "")
+    return dates
 
 
 def write(table: dict, path: Path) -> None:
     """Writes the table compactly: one instance type, or one section, per line."""
     sections = table["sections"]
     lines = ["{"]
-    for key in ("region", "published", "note"):
-        lines.append(f"  {json.dumps(key)}: {json.dumps(table[key])},")
+    for key in ("region", "published", "note", "source_dates"):
+        if key in table:
+            lines.append(f"  {json.dumps(key)}: {json.dumps(table[key], sort_keys=True)},")
     lines.append('  "sections": {')
     names = list(sections)
     for index, name in enumerate(names):

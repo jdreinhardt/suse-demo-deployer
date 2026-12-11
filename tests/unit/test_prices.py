@@ -95,3 +95,19 @@ def test_the_bundled_table_covers_the_bundled_components():
     sections = table["sections"]
     assert {"instances", "ebs", "nat_gateway", "public_ipv4", "load_balancer", "eks_cluster", "route53_zone"} <= set(sections)
     assert len(sections["instances"]["types"]) > 500 and "t3.medium" in sections["instances"]["types"]
+
+
+def test_publication_dates_are_read_from_the_header_alone():
+    read_rows: list[str] = []
+
+    def read(url):
+        def lines():
+            for line in price_file(EC2_ROWS, "2026-12-03T00:00:00Z"):
+                read_rows.append(line)
+                yield line
+
+        return lines()
+
+    dates = prices.published_dates(["ec2", "vpc"], read=read)
+    assert dates == {"ec2": "2026-12-03T00:00:00Z", "vpc": "2026-12-03T00:00:00Z"}
+    assert len(read_rows) < 2 * 6  # the header and the column names of each, not their rows

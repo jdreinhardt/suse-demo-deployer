@@ -522,6 +522,8 @@ scripts/bump_tofu.py           pin a new OpenTofu release from its signed
                                checksums (needs gpg, cosign or sigstore)
 scripts/bump_collections.py    pin newer Ansible collections, listing the
                                changes that could break the playbooks
+scripts/bump_prices.py         refresh catalog/prices.json from AWS's price
+                               list, listing what changed (--check: is it current)
 scripts/check_wheel.py         check a built wheel bundles exactly what git tracks
 .github/workflows/ci.yml       lint, the tiers that need no AWS, and the wheel
 .build/<env>/                  generated per environment: Terraform working

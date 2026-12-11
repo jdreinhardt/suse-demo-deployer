@@ -407,8 +407,10 @@ def is_free(kind: str) -> bool:
 
 
 def sources_for(kinds: Iterable[str]) -> tuple[set[str], set[str]]:
-    """(the Price List sources the priced types need, the types neither priced nor free)."""
-    sources: set[str] = set()
+    """(the Price List sources the priced types need, the types neither priced
+    nor free). EC2 is always one: instances and volumes, which nearly every
+    environment has."""
+    sources: set[str] = {"ec2"}
     unknown: set[str] = set()
     for kind in kinds:
         if kind in RULES:

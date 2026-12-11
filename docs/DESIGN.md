@@ -626,7 +626,10 @@ the bundled components' Terraform declares, plus `-e` (an environment's
 components, the modules they fetched and its deployed state) and
 `--include`. The table ships in `catalog/prices.json`; `prices update`
 writes a newer one to the cache, and `plan` takes each section from the
-newer of the two. Only us-east-1 is kept: other regions differ by a few
+newer of the two. `scripts/bump_prices.py` rebuilds the shipped table and
+lists what changed; the table keeps each file's publication date, so
+`--check` can tell from the first lines of each file, in seconds, whether
+AWS has published newer prices. Only us-east-1 is kept: other regions differ by a few
 percent, and the estimate says so.
 
 **Left out.** Charges by use (data processing, transfer, requests), AWS

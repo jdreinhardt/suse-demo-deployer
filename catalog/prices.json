@@ -1,7 +1,8 @@
 {
   "region": "us-east-1",
-  "published": "2026-12-10T20:36:56Z",
+  "published": "2026-12-11T02:49:12Z",
   "note": "On-demand prices from AWS's public Price List. Written by 'suse-demo prices update'; do not edit.",
+  "source_dates": {"ec2": "2026-12-11T02:49:12Z", "eks": "2026-12-11T01:13:02Z", "elb": "2026-12-10T17:54:11Z", "route53": "2026-12-10T17:55:29Z", "vpc": "2026-12-10T17:55:46Z"},
   "sections": {
     "instances": {"operations": ["RunInstances", "RunInstances:000g", "RunInstances:0010", "RunInstances:1010", "RunInstances:0g00", "RunInstances:0002"], "types": {
       "a1.2xlarge": [0.204, 0.329, 0.3192, 0.4592, null, null],

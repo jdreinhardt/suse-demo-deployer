@@ -1136,7 +1136,6 @@ def prices_update(env_names: tuple[str, ...], include: tuple[str, ...], output: 
             console.print(f"[yellow]![/yellow] {escape(kind)} {why}", highlight=False)
     kinds |= set(include)
     sources, unknown = costs.sources_for(kinds)
-    sources.add("ec2")  # instances and volumes, which nearly everything uses
     table = prices_mod.build(sources, say=lambda line: console.print(f"[dim]{escape(line)}[/dim]", highlight=False))
     target = output or prices_mod.user_path()
     prices_mod.write(table, target)
