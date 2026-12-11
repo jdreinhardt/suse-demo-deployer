@@ -646,11 +646,15 @@ class Wizard(Screen[Path | None]):
             return None
         teardown = str(self.query_one("#ttl-teardown", Select).value)
         value: str | dict = after if teardown == self._default_teardown(backend) else {"after": after, "teardown": teardown}
+        old = self.raw.get("ttl")
+        # What the wizard has no field for (warn, notify) is kept as the file has it.
+        kept = {k: v for k, v in old.items() if k not in ("after", "teardown")} if isinstance(old, dict) else {}
+        if kept:
+            value = {**({"after": value} if isinstance(value, str) else value), **kept}
         found: list[str] = []
         if ttl_setting({"ttl": value, "state": {"backend": backend}}, found) is None:
             problems.extend(found)
             return None
-        old = self.raw.get("ttl")
         if old is not None and ttl_setting({"ttl": old, "state": {"backend": backend}}, []) == ttl_setting(
             {"ttl": value, "state": {"backend": backend}}, []
         ):

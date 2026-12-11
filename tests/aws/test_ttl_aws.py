@@ -6,7 +6,7 @@ the teardown is the live tier's to show."""
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import boto3
@@ -102,8 +102,11 @@ def test_up_schedules_the_teardown(scripted):
     assert {"DemoStateObjects", "DemoTtlLogs"} <= sids and "DemoTtlProject" not in sids  # it cannot remake itself
     starts = iam.get_role_policy(RoleName="t1-ttl-scheduler", PolicyName="suse-demo-ttl")["PolicyDocument"]["Statement"]
     assert starts == [
-        {"Effect": "Allow", "Action": "codebuild:StartBuild", "Resource": f"arn:aws:codebuild:{REGION}:{ACCOUNT}:project/t1-ttl"}
+        {"Effect": "Allow", "Action": "codebuild:StartBuild", "Resource": f"arn:aws:codebuild:{REGION}:{ACCOUNT}:project/t1-ttl"},
+        {"Effect": "Allow", "Action": "events:PutEvents", "Resource": f"arn:aws:events:{REGION}:{ACCOUNT}:event-bus/default"},
     ]
+    assert "DemoTtlNotify" in sids  # the build tells the webhook what came of it
+    assert webhook_pieces() == {}  # no ttl.notify: no webhook
 
 
 def test_the_next_up_resends_only_what_changed(scripted):
@@ -194,7 +197,7 @@ def test_the_ttl_actions_are_checked_and_written_into_a_policy(scripted):
     assert "the TTL (17)" in out and "CreateSchedule" in out and "CreateProject" in out
     policy = json.JSONDecoder().raw_decode(scripted.demo("permissions", "-e", "t1", "--policy").output)[0]
     by_sid = {s["Sid"]: s for s in policy["Statement"]}
-    assert by_sid["DemoTtlSchedule"]["Resource"] == f"arn:aws:scheduler:{REGION}:*:schedule/default/t1-ttl"
+    assert by_sid["DemoTtlSchedule"]["Resource"] == f"arn:aws:scheduler:{REGION}:*:schedule/default/t1-ttl*"
     assert "iam:PassRole" in by_sid["DemoRoles"]["Action"] and by_sid["DemoRoles"]["Resource"] == "arn:aws:iam::*:role/t1-*"
 
 
@@ -238,6 +241,142 @@ def test_sweep_finds_the_schedule_by_name_and_deletes_it_with_the_rest(scripted,
     assert "schedule" in listed and "t1-ttl" in listed
     scripted.demo("sweep", "-e", "t1", "--delete", "-y")
     assert schedule() is None and project_settings() is None and roles() == []
+
+
+# --- The webhook (ttl_notify.py) ---------------------------------------------------
+
+HOOK = "https://hooks.slack.com/services/T000/B000/not-to-be-written-anywhere"
+
+
+@pytest.fixture
+def hooked(project, codebuild, monkeypatch):
+    monkeypatch.setenv("DEMO_HOOK", HOOK)
+    project.ws.component(script_component("app"))
+    project.env({"app": {"src": "app"}}, state=S3_STATE, ttl={"after": "8h", "notify": "env:DEMO_HOOK"})
+    return project
+
+
+def webhook_pieces() -> dict:
+    """What of the webhook is in AWS: rule, destination (its endpoint), connection, role, warning."""
+    events = boto3.client("events", region_name=REGION)
+    found: dict = {}
+    for kind, call, key in (
+        ("rule", events.describe_rule, "Arn"),
+        ("destination", events.describe_api_destination, "InvocationEndpoint"),
+        ("connection", events.describe_connection, "ConnectionArn"),
+    ):
+        try:
+            found[kind] = call(Name="t1-ttl-notify")[key]
+        except ClientError:
+            pass
+    try:
+        found["warning"] = boto3.client("scheduler", region_name=REGION).get_schedule(Name="t1-ttl-warn", GroupName="default")
+    except ClientError:
+        pass
+    if "t1-ttl-notify" in [r["RoleName"] for r in boto3.client("iam").list_roles()["Roles"]]:
+        found["role"] = True
+    return found
+
+
+def test_up_sets_up_the_webhook_and_its_warning(hooked):
+    out = hooked.trusted_up().output
+    assert "Slack webhook at hooks.slack.com gets a warning at" in out and "not-to-be-written" not in out
+    pieces = webhook_pieces()
+    assert set(pieces) == {"rule", "destination", "connection", "warning", "role"} and pieces["destination"] == HOOK
+    assert record()["webhook"] is True
+
+    events = boto3.client("events", region_name=REGION)
+    assert json.loads(events.describe_rule(Name="t1-ttl-notify")["EventPattern"]) == {
+        "source": ["suse-demo.ttl"],
+        "detail": {"env": ["t1"]},
+    }
+    (target,) = events.list_targets_by_rule(Rule="t1-ttl-notify")["Targets"]
+    assert target["RoleArn"] == f"arn:aws:iam::{ACCOUNT}:role/t1-ttl-notify"
+    assert target["InputTransformer"]["InputTemplate"] == '{"text": <text>}'
+    trust = boto3.client("iam").get_role(RoleName="t1-ttl-notify")["Role"]["AssumeRolePolicyDocument"]["Statement"][0]
+    assert trust["Principal"] == {"Service": "events.amazonaws.com"}
+
+    warning = pieces["warning"]
+    expires = datetime.fromisoformat(record()["expires"].replace("Z", "+00:00"))
+    assert warning["ScheduleExpression"] == f"at({(expires - timedelta(hours=1)):%Y-%m-%dT%H:%M:%S})"
+    assert warning["Target"]["Arn"] == f"arn:aws:events:{REGION}:{ACCOUNT}:event-bus/default"
+    assert warning["Target"]["EventBridgeParameters"] == {"DetailType": "suse-demo TTL", "Source": "suse-demo.ttl"}
+    sent = json.loads(warning["Target"]["Input"])
+    assert sent["env"] == "t1" and sent["event"] == "warning" and "suse-demo ttl extend -e t1" in sent["text"]
+
+    # The URL is the webhook's secret: in EventBridge only, not in .build/ or the bucket.
+    assert not [p for p in (hooked.root / ".build").rglob("*") if p.is_file() and HOOK.encode() in p.read_bytes()]
+    s3 = boto3.client("s3")
+    for key in s3.list_objects_v2(Bucket=BUCKET).get("Contents", []):
+        assert HOOK.encode() not in s3.get_object(Bucket=BUCKET, Key=key["Key"])["Body"].read(), key["Key"]
+
+    out = hooked.demo("permissions", "-e", "t1").output
+    assert "CreateApiDestination" in out and "CreateConnection" in out and "secretsmanager: CreateSecret" in out
+    assert "ttl.notify: a warning 1h before the expiry" in hooked.demo("validate", "-e", "t1", "--offline").output
+
+
+def test_the_webhook_follows_the_file(hooked, monkeypatch):
+    hooked.trusted_up()
+    monkeypatch.setenv("DEMO_HOOK", "https://ntfy.sh/my-demos")
+    hooked.demo("up", "-e", "t1", "--skip-checks")
+    assert webhook_pieces()["destination"] == "https://ntfy.sh/"
+    (target,) = boto3.client("events", region_name=REGION).list_targets_by_rule(Rule="t1-ttl-notify")["Targets"]
+    assert target["InputTransformer"]["InputTemplate"] == '{"topic": "my-demos", "title": <title>, "message": <text>}'
+
+    path = hooked.root / "envs" / "t1.yaml"
+    raw = yaml.safe_load(path.read_text())
+    raw["ttl"] = "8h"
+    path.write_text(yaml.safe_dump(raw))
+    hooked.demo("up", "-e", "t1", "--skip-checks")
+    assert webhook_pieces() == {} and "webhook" not in record()
+    assert "CreateApiDestination" not in hooked.demo("permissions", "-e", "t1").output
+
+
+def test_extend_moves_the_warning_and_clear_removes_the_webhook(hooked):
+    hooked.trusted_up()
+    hooked.demo("ttl", "extend", "-e", "t1", "1d")
+    expires = datetime.fromisoformat(record()["expires"].replace("Z", "+00:00"))
+    assert webhook_pieces()["warning"]["ScheduleExpression"] == f"at({(expires - timedelta(hours=1)):%Y-%m-%dT%H:%M:%S})"
+    out = hooked.demo("ttl", "clear", "-e", "t1").output
+    assert "EventBridge API destination t1-ttl-notify" in out
+    assert webhook_pieces() == {} and nothing_left() and "webhook" not in record()
+
+
+def test_down_removes_the_webhook(hooked):
+    hooked.trusted_up()
+    hooked.demo("down", "-e", "t1", "-y")
+    assert webhook_pieces() == {} and nothing_left() and record() is None
+
+
+def test_a_warning_whose_time_has_passed_is_not_scheduled(project, codebuild, monkeypatch):
+    monkeypatch.setenv("DEMO_HOOK", HOOK)
+    project.ws.component(script_component("app"))
+    project.env({"app": {"src": "app"}}, state=S3_STATE, ttl={"after": "30m", "notify": "env:DEMO_HOOK"})
+    out = project.trusted_up().output
+    assert "no warning (its time has passed)" in out
+    assert set(webhook_pieces()) == {"rule", "destination", "connection", "role"}
+
+
+def test_sweep_finds_the_webhook_by_name_and_deletes_it(hooked):
+    hooked.trusted_up()
+    listed = hooked.demo("sweep", "-e", "t1").output
+    for arn in ("api-destination/t1-ttl-notify/", "connection/t1-ttl-notify/", "rule/t1-ttl-notify", "schedule/default/t1-ttl-warn"):
+        assert arn in listed
+    hooked.demo("sweep", "-e", "t1", "--delete", "-y")
+    assert set(webhook_pieces()) <= {"role"}  # the role is found by its tag, which moto's tagging API does not list here
+
+
+def test_ping_sends_a_test_once_the_webhook_is_set_up(hooked, monkeypatch):
+    from suse_demo import ttl_notify
+
+    sent: list[dict] = []
+    monkeypatch.setattr(ttl_notify, "send", lambda sess, region, data: sent.append(data))
+    refused = hooked.demo("ttl", "ping", "-e", "t1", expect=1).output
+    assert "not set up in AWS yet: 'suse-demo up -e t1' sets it up" in refused
+    hooked.trusted_up()
+    out = hooked.demo("ttl", "ping", "-e", "t1").output
+    assert "Sent a test to the webhook at hooks.slack.com" in out
+    assert [(d["env"], d["event"]) for d in sent] == [("t1", "test")]
 
 
 # --- What is created, before any of it is ---------------------------------------

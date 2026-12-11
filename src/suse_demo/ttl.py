@@ -22,7 +22,7 @@ and the record.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from .checks import Finding
@@ -77,6 +77,9 @@ class Record:
     # The last teardown in AWS: {"at", "result", "message", "log"}. When its
     # result is destroyed, the record says what that left behind (LEFTOVERS).
     last_run: dict | None = None
+    # Its webhook's pieces exist in AWS (ttl_notify.py), so ttl clear and down
+    # remove them, and need the permissions to, even once the file drops it.
+    webhook: bool = False
 
     @classmethod
     def new(cls, setting: TtlSetting, at: datetime) -> Record:
@@ -94,6 +97,7 @@ class Record:
                 _parse(data["expires"]),
                 _parse(data["cleared"]) if data.get("cleared") else None,
                 data.get("last_run") if isinstance(data.get("last_run"), dict) else None,
+                bool(data.get("webhook")),
             )
         except (KeyError, TypeError, ValueError):
             return None
@@ -104,6 +108,8 @@ class Record:
             data["cleared"] = _iso(self.cleared)
         if self.last_run:
             data["last_run"] = self.last_run
+        if self.webhook:
+            data["webhook"] = True
         return data
 
     @property
@@ -122,6 +128,11 @@ class Record:
 
     def expired(self, at: datetime | None = None) -> bool:
         return self.pending and (at or now()) >= self.expires
+
+    def soon(self, warn_seconds: int, at: datetime | None = None) -> bool:
+        """Inside the warning before the expiry (ttl.warn), and not past it."""
+        at = at or now()
+        return self.pending and not self.expired(at) and self.expires - at <= timedelta(seconds=warn_seconds)
 
     def describe(self, at: datetime | None = None) -> str:
         """One line: when it expires and how long that is from now."""
@@ -148,17 +159,17 @@ class Record:
     def extended(self, seconds: int, at: datetime | None = None) -> Record:
         """The expiry moved later by seconds, counting from now if it has passed."""
         base = max(self.expires, at or now())
-        return Record(self.after, self.teardown, self.applied, base + timedelta(seconds=seconds))
+        return replace(self, expires=base + timedelta(seconds=seconds), last_run=None)
 
     def cleared_at(self, at: datetime | None = None) -> Record:
-        return Record(self.after, self.teardown, self.applied, self.expires, at or now())
+        return replace(self, cleared=at or now(), last_run=None)
 
     def with_run(self, result: str, message: str, at: datetime | None = None, log: str | None = None) -> Record:
         """The record with the outcome of a teardown in AWS."""
         run = {"at": _iso(at or now()), "result": result, "message": message}
         if log:
             run["log"] = log
-        return Record(self.after, self.teardown, self.applied, self.expires, self.cleared, run)
+        return replace(self, last_run=run)
 
     def last_run_text(self) -> str | None:
         """What the last teardown in AWS came to, and where its log is."""

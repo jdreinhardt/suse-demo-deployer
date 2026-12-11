@@ -19,6 +19,8 @@ left:
   what they match. AWS deletes it once it has fired.
 - In the state bucket, under <env>/_demo/ttl/: the snapshot, its manifest,
   and the build's logs.
+- With ttl.notify, the webhook's pieces and the warning's schedule
+  (ttl_notify.py).
 
 A build cannot delete the role it runs as, so a teardown in AWS leaves the
 roles, the project and the files in the bucket behind. They cost nothing,
@@ -40,7 +42,7 @@ from typing import TYPE_CHECKING
 import yaml
 from botocore.exceptions import ClientError
 
-from . import permissions
+from . import permissions, ttl_notify
 from .aws import error_code, session
 from .errors import DemoError
 
@@ -136,10 +138,14 @@ def trust_policy(service: str, account: str) -> dict:
 def teardown_policy(env: Environment, account: str = "*") -> dict:
     """What the build may do: what a policy written for the environment grants,
     less the TTL's own actions, plus writing its log to the state bucket."""
-    doc = permissions.policy(env, permissions.needed(env, account=account, ttl=False))
+    doc = permissions.policy(env, permissions.needed(env, account=account, ttl=False, webhook=False))
     bucket = f"arn:{permissions.partition(env.region)}:s3:::{names(env).bucket}"
     doc["Statement"].append(
         {"Sid": "DemoTtlLogs", "Effect": "Allow", "Action": ["s3:GetBucketAcl", "s3:GetBucketLocation"], "Resource": bucket}
+    )
+    # Its outcome, for the webhook (ttl_notify.py); with no rule, nobody hears it.
+    doc["Statement"].append(
+        {"Sid": "DemoTtlNotify", "Effect": "Allow", "Action": "events:PutEvents", "Resource": ttl_notify.bus_arn(env, account)}
     )
     return doc
 
@@ -160,9 +166,13 @@ def teardown_policy_problem(env: Environment) -> str | None:
 
 
 def scheduler_policy(env: Environment, account: str) -> dict:
+    """Starting the build, and putting the warning on the bus (ttl_notify.py)."""
     return {
         "Version": "2012-10-17",
-        "Statement": [{"Effect": "Allow", "Action": "codebuild:StartBuild", "Resource": project_arn(env, account)}],
+        "Statement": [
+            {"Effect": "Allow", "Action": "codebuild:StartBuild", "Resource": project_arn(env, account)},
+            {"Effect": "Allow", "Action": "events:PutEvents", "Resource": ttl_notify.bus_arn(env, account)},
+        ],
     }
 
 
@@ -356,9 +366,13 @@ def ensure(
     expires: datetime,
     sess: boto3.Session | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    webhook: tuple[str, str] | None = None,
+    had_webhook: bool = False,
 ) -> None:
     """Creates the environment's TTL pieces, or brings them up to date, and
-    schedules its teardown at expires with the snapshot in folder."""
+    schedules its teardown at expires with the snapshot in folder. With
+    webhook, (its URL, its format), the notification pieces too; without,
+    had_webhook removes those an earlier up created."""
     if problem := teardown_policy_problem(env):
         raise DemoError(f"{env.name}: {problem}")
     sess = sess or session(env)
@@ -402,6 +416,21 @@ def ensure(
             raise
         _until_usable(lambda: scheduler.create_schedule(**wanted), sleep=sleep)
 
+    if webhook is not None:
+        ttl_notify.ensure(
+            env,
+            sess,
+            account,
+            *webhook,
+            expires,
+            put_role=_put_role,
+            until_usable=lambda call: _until_usable(call, sleep=sleep),
+            role_tags=role_tags,
+            scheduler_role_arn=_arn(env, "iam", account, f"role/{n.scheduler_role}"),
+        )
+    elif had_webhook:
+        ttl_notify.remove(env, sess)
+
 
 def unschedule(env: Environment, sess: boto3.Session | None = None) -> bool:
     """Deletes the schedule. True if there was one."""
@@ -415,14 +444,17 @@ def unschedule(env: Environment, sess: boto3.Session | None = None) -> bool:
         return False
 
 
-def remove(env: Environment, sess: boto3.Session | None = None) -> list[str]:
+def remove(env: Environment, sess: boto3.Session | None = None, webhook: bool = False) -> list[str]:
     """Deletes every TTL piece of the environment that exists: the schedule,
-    the project, both roles and the files in the bucket. Returns what it deleted."""
+    the project, both roles and the files in the bucket, and with webhook the
+    notification pieces (ttl_notify.py). Returns what it deleted."""
     sess = sess or session(env)
     n = names(env)
     gone = []
     if unschedule(env, sess):
         gone.append(f"schedule {n.schedule}")
+    if webhook:
+        gone += ttl_notify.remove(env, sess)
 
     codebuild = sess.client("codebuild")
     if codebuild.batch_get_projects(names=[n.project]).get("projects"):

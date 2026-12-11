@@ -360,6 +360,28 @@ class Sweeper:
             group, _, name = r.id.rpartition("/")
             self._attempt(r, lambda group=group, name=name: scheduler.delete_schedule(Name=name, GroupName=group or "default"))
 
+    def rules(self, items: list[Resource]) -> None:
+        events = self.session.client("events")
+        for r in items:
+
+            def delete(r=r):
+                targets = [t["Id"] for t in events.list_targets_by_rule(Rule=r.id).get("Targets", [])]
+                if targets:
+                    events.remove_targets(Rule=r.id, Ids=targets)
+                events.delete_rule(Name=r.id)
+
+            self._attempt(r, delete)
+
+    def api_destinations(self, items: list[Resource]) -> None:
+        events = self.session.client("events")
+        for r in items:  # api-destination/<name>/<id>: the API wants the name
+            self._attempt(r, lambda r=r: events.delete_api_destination(Name=r.id.split("/")[0]))
+
+    def connections(self, items: list[Resource]) -> None:
+        events = self.session.client("events")
+        for r in items:  # connection/<name>/<id>
+            self._attempt(r, lambda r=r: events.delete_connection(Name=r.id.split("/")[0]))
+
     def projects(self, items: list[Resource]) -> None:
         codebuild = self.session.client("codebuild")
         for r in items:
@@ -400,6 +422,10 @@ class Sweeper:
             # A TTL's teardown (ttl_aws.py): the schedule first, so it cannot start a build meanwhile.
             ("schedules", lambda: self.schedules(by("scheduler", "schedule"))),
             ("CodeBuild projects", lambda: self.projects(by("codebuild", "project"))),
+            # A TTL's webhook (ttl_notify.py): the rule first, so nothing reaches the rest meanwhile.
+            ("EventBridge rules", lambda: self.rules(by("events", "rule"))),
+            ("API destinations", lambda: self.api_destinations(by("events", "api-destination"))),
+            ("EventBridge connections", lambda: self.connections(by("events", "connection"))),
             ("instance profiles", lambda: self.instance_profiles(by("iam", "instance-profile"))),
             ("IAM roles", lambda: self.roles(by("iam", "role"))),
         ]
@@ -434,6 +460,9 @@ SUPPORTED = (
         ("iam", "role"),
         ("scheduler", "schedule"),
         ("codebuild", "project"),
+        ("events", "rule"),
+        ("events", "api-destination"),
+        ("events", "connection"),
         # Add-ons and access entries go with their cluster.
         ("eks", "cluster"),
         ("eks", "nodegroup"),

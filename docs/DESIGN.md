@@ -719,8 +719,26 @@ checks the expiry before taking the run lock and again after, so a `ttl
 extend` made meanwhile wins; it waits up to 30 minutes for a lock another run
 holds and never forces it. Its outcome goes into the record as `last_run`,
 with the log's location (`<env>/_demo/ttl/logs/` in the bucket), and `ttl
-show`, `status`, `validate` and the TUI report a refusal or failure. A failed
-teardown is not retried; the user runs `down` or `sweep`.
+show`, `status`, `validate` and the TUI report a refusal or failure. A down
+that fails is run once more, 10 minutes later: AWS often holds network
+interfaces and security groups for minutes after a load balancer or cluster
+is deleted, and down resumes where it stopped. The expiry is checked again
+first, so an extension made meanwhile wins. A second failure is left to the
+user's `down` or `sweep`.
+
+**Notifications.** With `teardown: aws`, `ttl.notify` names a webhook (a
+secret reference to its URL) that hears a warning `ttl.warn` before the
+expiry (1 hour by default) and what the teardown came to. A rule on the
+default bus passes the tool's events to an EventBridge API destination
+holding the URL; a one-off schedule puts the warning there, and the build
+puts its outcome there. Why that and not SNS email:
+[decision 0010](decisions/0010-ttl-webhook-through-eventbridge.md). Unlike
+the expiry, the webhook and the warning follow the file at every `up`: they
+are not a safety net, and a new URL should simply take effect. The TTL record
+says whether the webhook's pieces exist, so `ttl clear`, `down` and
+`permissions` act on them after the file stops asking for them. `list` and
+the TUI show the expiry in yellow inside the warning, with or without a
+webhook.
 
 **What it leaves.** A build cannot delete the role it runs as, so after a
 teardown in AWS the two roles, the CodeBuild project and the files under
@@ -732,17 +750,19 @@ and deploying again reuses them.
 **Permissions.** For an environment with `teardown: aws`, `permissions.needed`
 adds what `up`, `extend`, `clear` and `down` call, as "the TTL": creating,
 updating and deleting roles named `<env>-*` (the components' own rule), the
-project `<env>-ttl` and the schedule `default/<env>-ttl`. `validate` and `up`
-simulate them with the rest. They are added when the file asks for
+project `<env>-ttl` and the schedules `default/<env>-ttl*` (the teardown's
+and the warning's). With `ttl.notify` it adds the EventBridge rule, API
+destination and connection named `<env>-ttl-notify`, the Secrets Manager
+secret EventBridge keeps for that connection, and `events:PutEvents` on the
+default bus, while the file asks for a webhook or the record says one exists
+(`permissions.webhook_in_aws`). `validate` and `up` simulate them with the
+rest. They are added when the file asks for
 `teardown: aws`, and also while the record says a teardown in AWS is
 scheduled or left its pieces, so removing `ttl:` from the file does not hide
 what `ttl clear` and `down` still need (`permissions.ttl_in_aws`). Without them `up` stops before deploying and
 names both ways on; it never falls back to local teardown by itself, since an
 environment that looks protected must be.
 
-**Open questions.** Whether one automatic retry of a failed teardown is worth
-its cost; and a warning before expiry, which today only `ttl show` and `list`
-give when asked.
 
 ## Phases
 

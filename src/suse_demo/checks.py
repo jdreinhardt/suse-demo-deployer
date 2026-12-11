@@ -267,16 +267,15 @@ def _chosen(env: Environment, only: set[str] | None):
 SHOWN = 8  # refused actions listed per component before "and N more"
 
 
-def _ttl_in_aws(env: Environment) -> bool:
-    """permissions_mod.ttl_in_aws, from the TTL record in the state backend, or
-    this machine's copy of it when the backend cannot be read."""
+def _ttl_record(env: Environment) -> dict | None:
+    """The TTL record in the state backend, or this machine's copy of it when
+    the backend cannot be read: what decides the TTL's permissions."""
     if env.backend != "s3":
-        return False
+        return None
     try:
-        record = backend.Backend(env).store().load_ttl()
+        return backend.Backend(env).store().load_ttl()
     except Exception:  # noqa: BLE001 - the copy is the best left; the check itself reports AWS trouble
-        record = backend.cached_ttl(env.paths.ttl)
-    return permissions_mod.ttl_in_aws(env, record)
+        return backend.cached_ttl(env.paths.ttl)
 
 
 def permissions(env: Environment, caller_arn: str, only: set[str] | None = None, principal: str | None = None) -> list[Finding]:
@@ -292,7 +291,14 @@ def permissions(env: Environment, caller_arn: str, only: set[str] | None = None,
         return [Finding("ok", "IAM: the root user may run every action")]
     label = principal.rsplit("/", 1)[-1]
 
-    needs = permissions_mod.needed(env, set(_chosen(env, only)), account=caller_arn.split(":")[4], ttl=_ttl_in_aws(env))
+    record = _ttl_record(env)
+    needs = permissions_mod.needed(
+        env,
+        set(_chosen(env, only)),
+        account=caller_arn.split(":")[4],
+        ttl=permissions_mod.ttl_in_aws(env, record),
+        webhook=permissions_mod.webhook_in_aws(env, record),
+    )
 
     refused: dict[str, str] = {}
     try:

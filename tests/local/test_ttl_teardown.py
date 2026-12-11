@@ -142,3 +142,79 @@ def test_an_extension_made_while_it_waits_wins(project, deployed):
     assert operations.ttl_teardown(r, folder, manifest, wait=600, poll=1, sleep=meanwhile) == "not expired"
     assert project.states()["toy-net.vpc"] == "done"
     assert not (project.build() / "lock").exists()  # its own lock is released
+
+
+# --- The second try, and the webhook --------------------------------------------------
+
+
+def with_webhook(project) -> None:
+    """The record as an up that set up a webhook leaves it (ttl_notify.py)."""
+    data = record(project)
+    data["webhook"] = True
+    (project.build() / "ttl.json").write_text(json.dumps(data))
+
+
+def fails_first(work) -> bool:
+    """A run whose first down fails, as one does while AWS still holds what a load balancer used."""
+    fails_first.calls += 1
+    return False if fails_first.calls == 1 else work()
+
+
+def test_a_failed_down_is_tried_once_more_and_the_webhook_hears_each_step(project, deployed):
+    folder, manifest = deployed
+    expire_now(project)
+    with_webhook(project)
+    fails_first.calls = 0
+    waits: list[float] = []
+    sent: list[dict] = []
+    r, out = reporter()
+    outcome = operations.ttl_teardown(r, folder, manifest, run=fails_first, sleep=waits.append, notify=sent.append)
+    assert outcome == "destroyed" and waits == [operations.RETRY_WAIT] and project.states() == {}
+    assert "trying once more in 10m" in out.getvalue()
+    assert [d["event"] for d in sent] == ["retrying", "destroyed"]
+    assert "torn down by its TTL on the second try" in sent[1]["text"] and sent[1]["env"] == "t1"
+
+
+def test_a_down_that_fails_twice_is_reported_with_what_to_run(project, deployed):
+    folder, manifest = deployed
+    expire_now(project)
+    with_webhook(project)
+    sent: list[dict] = []
+    r, _ = reporter()
+    outcome = operations.ttl_teardown(r, folder, manifest, run=lambda work: False, sleep=lambda s: None, notify=sent.append)
+    assert outcome == "failed"
+    assert [d["event"] for d in sent] == ["retrying", "failed"]
+    assert "suse-demo down -e t1" in sent[1]["text"] and "suse-demo sweep -e t1 --delete" in sent[1]["text"]
+    assert "twice, 10m apart" in record(project)["last_run"]["message"]
+
+
+def test_an_extension_during_the_wait_stops_the_second_try(project, deployed):
+    folder, manifest = deployed
+    expire_now(project)
+    r, _ = reporter()
+
+    def extended(seconds):
+        project.demo("ttl", "extend", "-e", "t1", "2h")
+
+    assert operations.ttl_teardown(r, folder, manifest, run=lambda work: False, sleep=extended) == "not expired"
+
+
+def test_without_a_webhook_nothing_is_sent_and_a_webhook_that_fails_is_only_noted(project, deployed):
+    from suse_demo.errors import DemoError
+
+    folder, manifest = deployed
+    expire_now(project)
+    sent: list[dict] = []
+    r, _ = reporter()
+    assert operations.ttl_teardown(r, folder, manifest, notify=sent.append) == "destroyed" and sent == []
+
+    project.trusted_up()
+    expire_now(project)
+    with_webhook(project)
+
+    def refused(data):
+        raise DemoError("EventBridge did not take the notification: AccessDenied")
+
+    r, out = reporter()
+    assert operations.ttl_teardown(r, folder, manifest, notify=refused) == "destroyed"
+    assert "The webhook was not told: EventBridge did not take the notification" in out.getvalue()

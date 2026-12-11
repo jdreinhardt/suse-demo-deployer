@@ -16,6 +16,7 @@ few lines at the spot it applies and points here.
 | [0007](0007-longhorn-host-packages-first.md) | Longhorn's host packages go in before the clusters exist | `rancher` |
 | [0008](0008-ttl-teardown-in-codebuild.md) | A TTL teardown runs in CodeBuild, with pieces per environment | `ttl` |
 | [0009](0009-cost-estimate-from-chained-plans.md) | The cost estimate prices chained tofu plans from a bundled table | `plan` |
+| [0010](0010-ttl-webhook-through-eventbridge.md) | TTL notifications go to a webhook, through EventBridge | `ttl` |
 
 A new record takes the next number, and the same headings: Context,
 Decision, Consequences. Records are not rewritten when a decision changes; a

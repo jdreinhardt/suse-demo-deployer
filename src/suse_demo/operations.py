@@ -17,7 +17,7 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -29,7 +29,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
-from . import aws, checks, costs, graph, refs, trust, ttl_aws
+from . import aws, checks, costs, graph, refs, trust, ttl_aws, ttl_notify
 from . import backend as backend_mod
 from . import hosts as hosts_mod
 from . import prices as prices_mod
@@ -165,12 +165,38 @@ def ttl_findings(env: Environment, offline: bool) -> list[checks.Finding]:
             checks.Finding("ok", f"ttl: {env.ttl.after} (teardown: {env.ttl.teardown}); its record was not read (--offline)"),
             ttl_mod.teardown_finding(env.name, env.ttl.teardown),
             *aws_teardown_findings(env, None, offline=True),
+            *webhook_findings(env, None, offline=True),
         ]
     try:
         record = ttl_mod.Record.from_dict(backend_mod.Backend(env).store().load_ttl())
     except Exception as exc:  # noqa: BLE001 - reported, like the other remote checks
         return [checks.Finding("warn", f"the TTL record could not be read ({type(exc).__name__}: {exc})")] if env.ttl else []
-    return ttl_mod.review(env, record, applying=False)[2] + aws_teardown_findings(env, record)
+    return ttl_mod.review(env, record, applying=False)[2] + aws_teardown_findings(env, record) + webhook_findings(env, record)
+
+
+def webhook_findings(env: Environment, record: ttl_mod.Record | None, offline: bool = False) -> list[checks.Finding]:
+    """For ttl.notify: whether its reference can be read (1Password is not
+    asked), and once the TTL is applied, whether its pieces are in AWS."""
+    if not ttl_notify.wanted(env):
+        return []
+    from .secrets import SecretResolver
+
+    problems = SecretResolver({"ttl.notify": env.ttl.notify}).problems()
+    if problems:
+        return [checks.Finding("error", f"{problem}: up cannot set up the webhook") for problem in problems]
+    warn = ttl_mod.span(timedelta(seconds=env.ttl.warn_seconds))
+    found = [checks.Finding("ok", f"ttl.notify: a warning {warn} before the expiry, and the teardown's outcome, go to a webhook")]
+    if offline or record is None or not record.pending or record.expired():
+        return found
+    try:
+        host = ttl_notify.endpoint_host(env, aws.session(env))
+    except Exception as exc:  # noqa: BLE001 - reported, like the other remote checks
+        return [*found, checks.Finding("warn", f"the webhook's API destination could not be read ({type(exc).__name__}: {exc})")]
+    if host is None:
+        found.append(checks.Finding("error", f"{env.name}'s webhook is not set up in AWS: 'suse-demo up -e {env.name}' sets it up"))
+    else:
+        found.append(checks.Finding("ok", f"the webhook at {host} is set up; 'suse-demo ttl ping -e {env.name}' sends it a test"))
+    return found
 
 
 def aws_teardown_findings(env: Environment, record: ttl_mod.Record | None, offline: bool = False) -> list[checks.Finding]:
@@ -204,17 +230,20 @@ def aws_teardown_findings(env: Environment, record: ttl_mod.Record | None, offli
     return found
 
 
-def schedule_teardown(r: Reporter, env: Environment, record: ttl_mod.Record) -> None:
+def schedule_teardown(r: Reporter, env: Environment, record: ttl_mod.Record) -> ttl_mod.Record:
     """For teardown: aws: snapshots what the teardown runs (the components as
     env resolved them) and creates or updates the AWS side to run it at the
-    expiry. Raises DemoError, naming the ways on, when it cannot."""
+    expiry, with ttl.notify's webhook as the file says now. Returns the record
+    saying whether the webhook's pieces exist. Raises DemoError, naming the
+    ways on, when it cannot."""
     if problems := remote_teardown_problems(env):
         raise DemoError(f"{env.name} has ttl: with teardown: aws, but {'; '.join(problems)}. Use teardown: local")
+    webhook = ttl_notify.resolve(env) if ttl_notify.wanted(env) else None
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp) / "snapshot"
         manifest = snapshot_mod.build(env, folder)
         try:
-            ttl_aws.ensure(env, folder, manifest, record.expires)
+            ttl_aws.ensure(env, folder, manifest, record.expires, webhook=webhook, had_webhook=record.webhook)
         except (ClientError, BotoCoreError) as exc:
             raise DemoError(
                 f"{env.name}: could not set up its teardown in AWS ({exc}). Nothing was deployed or changed. Either get the "
@@ -222,6 +251,16 @@ def schedule_teardown(r: Reporter, env: Environment, record: ttl_mod.Record) -> 
                 f"or set teardown: local under ttl: in {env.file}"
             ) from None
     r.out.print(f"[green]✔[/green] Teardown in AWS scheduled for {ttl_mod.when(record.expires)}", highlight=False)
+    if webhook is not None:
+        url, fmt = webhook
+        warn = ttl_notify.warn_at(env, record.expires)
+        when = f"a warning at {ttl_mod.when(warn)}" if warn > ttl_mod.now() + timedelta(minutes=1) else "no warning (its time has passed)"
+        r.out.print(
+            f"[green]✔[/green] {fmt.capitalize() if fmt != 'json' else 'The'} webhook at {ttl_notify.host(url)} gets {when} "
+            "and the teardown's outcome",
+            highlight=False,
+        )
+    return replace(record, webhook=webhook is not None)
 
 
 def apply_ttl(r: Reporter, env: Environment, session: Session) -> None:
@@ -234,8 +273,11 @@ def apply_ttl(r: Reporter, env: Environment, session: Session) -> None:
         r.out.print(f"{ICONS[finding.level]} {escape(finding.message)}", highlight=False)
     if after is not None and after.teardown == "aws" and after.pending and not after.expired():
         # Every up, not only the first: the snapshot follows the components
-        # this up deploys, and a schedule that went missing comes back.
-        schedule_teardown(r, env, after)
+        # this up deploys, a schedule that went missing comes back, and the
+        # webhook follows the file.
+        scheduled = schedule_teardown(r, env, after)
+        if scheduled != after:
+            after, changed = scheduled, True
     if changed:
         session.store.save_ttl(after.to_dict() if after else None)
 
@@ -320,7 +362,7 @@ def forget_ttl_if_gone(r: Reporter, session: Session, ok: bool) -> bool:
     record = ttl_mod.Record.from_dict(data)
     if record is not None and record.teardown == "aws" and session.env.backend == "s3":
         try:
-            gone = ttl_aws.remove(session.env)
+            gone = ttl_aws.remove(session.env, webhook=record.webhook or ttl_notify.wanted(session.env))
         except (ClientError, BotoCoreError) as exc:
             r.err.print(
                 f"[yellow]![/yellow] The TTL's pieces in AWS could not be removed ({escape(str(exc))}); the record stays, so "
@@ -516,7 +558,7 @@ def find_orphans(r: Reporter, folder: Path, regions: list[str] | None = None) ->
                 regional = {arn: tags for arn, tags in arns.items() if arn.split(":")[2] not in aws.GLOBAL_SERVICES}
                 if not regional or (account, region, name) in known:
                     continue
-                live = aws.without_gone(sess, list(regional)) + aws.ttl_schedule(sess, name)
+                live = list(dict.fromkeys(aws.without_gone(sess, list(regional)) + aws.ttl_untagged(sess, name)))
                 if live:
                     orphans[(account, region, name)] = Orphan(name, account, region, profile, {arn: regional.get(arn, {}) for arn in live})
             for name, arns in globals_found.items():
@@ -957,6 +999,7 @@ class EnvRow:
     lock_alive: bool | None = None  # whether that run is still going; None when this machine cannot tell
     ttl: ttl_mod.Record | None = None  # its TTL record, if it has one
     ttl_setting: str = ""  # the file's ttl:, as written
+    ttl_warn: int = 3600  # how long before the expiry to warn (ttl.warn)
     estimate: dict | None = None  # plan's last saved cost estimate (saved_estimate)
 
     @property
@@ -1054,7 +1097,14 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
         except DemoError as exc:
             rows.append(EnvRow("?", file, error=str(exc).splitlines()[0][:60]))
             continue
-        row = EnvRow(env.name, file, env.region, ", ".join(env.enabled()), ttl_setting=env.ttl.after if env.ttl else "")
+        row = EnvRow(
+            env.name,
+            file,
+            env.region,
+            ", ".join(env.enabled()),
+            ttl_setting=env.ttl.after if env.ttl else "",
+            ttl_warn=ttl_warn_seconds(env),
+        )
         row.estimate = saved_estimate(env, table)
         try:
             with Session(env, console) as session:
@@ -1100,7 +1150,7 @@ def ttl_text(row: EnvRow) -> Text:
             return Text("cleared", style="dim")
         if row.ttl.torn_down:
             return Text("torn down", style="yellow")
-        return Text(row.ttl.short(), style="red" if row.ttl.expired() else "")
+        return Text(row.ttl.short(), style="red" if row.ttl.expired() else "yellow" if row.ttl.soon(row.ttl_warn) else "")
     return Text(f"{row.ttl_setting} from up", style="dim") if row.ttl_setting else Text("")
 
 
@@ -1120,6 +1170,22 @@ def cost_text(row: EnvRow) -> Text:
 
 STALE_NOTE = "* the file, a component's code or the prices have changed since this estimate: plan --costs makes a new one."
 UNDEPLOYED_NOTE = "est. cost is dim for an environment that is not deployed: it is what it would cost."
+
+
+def ttl_warn_seconds(env: Environment) -> int:
+    """How long before the expiry to warn: ttl.warn, or its default."""
+    from .model import DEFAULT_WARN
+
+    return env.ttl.warn_seconds if env.ttl else DEFAULT_WARN
+
+
+def ttl_style(env: Environment, record: ttl_mod.Record | None) -> str:
+    """How the TTL is shown: red once expired, yellow inside the warning, else dim."""
+    if record is None:
+        return "dim"
+    if record.expired():
+        return "red"
+    return "yellow" if record.soon(ttl_warn_seconds(env)) else "dim"
 
 
 def ttl_summary(env: Environment, record: ttl_mod.Record | None) -> str | None:
@@ -1181,7 +1247,7 @@ def ttl_extend(r: Reporter, env_name: str, duration: str) -> tuple[Environment, 
         record = record.extended(seconds)
         if record.teardown == "aws":
             # The snapshot is of the code that deployed, as a down would run.
-            schedule_teardown(r, load(r, env_name, check=False, sources_mode="teardown"), record)
+            record = schedule_teardown(r, load(r, env_name, check=False, sources_mode="teardown"), record)
         session.store.save_ttl(record.to_dict())
     return env, record
 
@@ -1196,14 +1262,40 @@ def ttl_clear(r: Reporter, env_name: str) -> tuple[Environment, ttl_mod.Record |
             return env, None
         if record.teardown == "aws" and env.backend == "s3":
             try:
-                gone = ttl_aws.remove(env)
+                gone = ttl_aws.remove(env, webhook=record.webhook or ttl_notify.wanted(env))
             except (ClientError, BotoCoreError) as exc:
                 raise DemoError(f"{env.name}: could not remove its teardown in AWS ({exc}); the TTL is unchanged") from None
             if gone:
                 r.out.print(f"Removed the TTL's {', '.join(gone)}.", highlight=False)
-        record = record.cleared_at()
+        record = replace(record.cleared_at(), webhook=False)
         session.store.save_ttl(record.to_dict())
     return env, record
+
+
+def ttl_ping(r: Reporter, env_name: str) -> str:
+    """Sends a test through the environment's webhook, the way the warning and
+    the teardown's outcome go. Returns the host it goes to."""
+    env = load(r, env_name, check=False, shared=False)
+    if not ttl_notify.wanted(env):
+        raise DemoError(f"{env.name} has no ttl.notify: add a webhook under ttl: in {env.file} (see 'TTL notifications' in the README)")
+    sess = aws.session(env)
+    try:
+        host = ttl_notify.endpoint_host(env, sess)
+    except (ClientError, BotoCoreError) as exc:
+        raise DemoError(f"{env.name}: could not read its webhook's API destination ({exc})") from None
+    if host is None:
+        raise DemoError(f"{env.name}'s webhook is not set up in AWS yet: 'suse-demo up -e {env_name}' sets it up")
+    ttl_notify.send(
+        sess,
+        env.region,
+        ttl_notify.detail(
+            env,
+            "test",
+            f"{env.name}: a test from suse-demo",
+            f"A test from 'suse-demo ttl ping': {env.name}'s TTL notifications reach here.",
+        ),
+    )
+    return host
 
 
 def ttl_down(
@@ -1268,6 +1360,9 @@ def acquire_waiting(
             sleep(poll)
 
 
+RETRY_WAIT = 600  # before the build's second try at a down that failed
+
+
 def ttl_teardown(
     r: Reporter,
     folder: Path,
@@ -1277,13 +1372,19 @@ def ttl_teardown(
     at=None,
     run: Callable[[Callable[[], bool]], bool] = direct,
     sleep: Callable[[float], None] = time.sleep,
+    retry_wait: float = RETRY_WAIT,
+    notify: Callable[[dict[str, str]], None] | None = None,
 ) -> str:
     """Tears an expired environment down from a snapshot (see snapshot.py), as
     a build in AWS does: no trust.json, no SSH key, no AWS profile. Only what
-    the manifest approves runs. Returns destroyed, not expired, no ttl,
+    the manifest approves runs. A down that fails is run once more after
+    retry_wait: AWS often takes minutes to let go of what a deleted load
+    balancer or cluster held. Returns destroyed, not expired, no ttl,
     refused, failed or gave up; all but the middle two are kept in the TTL
-    record for ttl show, with where the build's log is. Raises SnapshotError
-    when the snapshot is not what was approved."""
+    record for ttl show, with where the build's log is, and, when the record
+    says it has a webhook, sent there (notify, by default through
+    EventBridge). Raises SnapshotError when the snapshot is not what was
+    approved."""
     info = snapshot_mod.verify(folder, manifest)
     folders = snapshot_mod.unpack(folder, info)
     env = load_environment(folder / snapshot_mod.ENV_FILE, sources_mode="teardown", snapshot=folders)
@@ -1291,9 +1392,20 @@ def ttl_teardown(
         raise snapshot_mod.SnapshotError(f"the snapshot is for {info.get('env')!r}, but its environment file names {env.name!r}")
     env.aws.pop("profile", None)  # the machine's own credentials: in AWS, the build's role
     log = build_log()
+    where = f" Log: {log}" if log else ""
+    send = notify or (lambda data: ttl_notify.send(aws.session(env), env.region, data))
 
     with Session(env, r.out) as session:
         record = ttl_mod.Record.from_dict(session.store.load_ttl())
+
+        def tell(event: str, title: str, text: str) -> None:
+            """Sends to the webhook, if the environment has one; a failure to is only noted."""
+            if record is None or not record.webhook:
+                return
+            try:
+                send(ttl_notify.detail(env, event, title, text, record.expires))
+            except DemoError as exc:
+                r.err.print(f"[yellow]![/yellow] The webhook was not told: {escape(str(exc))}", highlight=False)
 
         def still_due() -> str | None:
             if record is None or not record.pending:
@@ -1308,6 +1420,12 @@ def ttl_teardown(
             r.err.print(f"[red]✖[/red] {escape(env.name)}: teardown {result}: {escape(message)}", highlight=False)
             if record is not None:
                 session.store.save_ttl(record.with_run(result, message, log=log).to_dict())
+            tell(
+                result,
+                f"{env.name}: the TTL's teardown {result}",
+                f"{env.name} ({env.region}) was not torn down: {message}. It may be partly up and still costing money: "
+                f"'suse-demo down -e {env.name}' or 'suse-demo sweep -e {env.name} --delete'.{where}",
+            )
             return result
 
         if outcome := still_due():
@@ -1327,14 +1445,38 @@ def ttl_teardown(
             session.load_status()
             runner = Down(session, [], cascade=False)
             r.out.print(f"{env.name} {record.describe(at)}: tearing down {', '.join(sorted(runner.names)) or 'nothing'}.", highlight=False)
-            ok = run(runner.run)
-            if not ok or session.status.get("stages"):
-                return give_up("failed", "down did not finish; its log says why")
+            ok = run(runner.run) and not session.status.get("stages")
+            second = False
+            if not ok:
+                pause = ttl_mod.span(timedelta(seconds=retry_wait))
+                r.out.print(f"[yellow]Down did not finish: trying once more in {pause}.[/yellow]", highlight=False)
+                tell(
+                    "retrying",
+                    f"{env.name}: the TTL's teardown failed; retrying",
+                    f"Tearing {env.name} ({env.region}) down failed; trying once more in {pause}.{where}",
+                )
+                sleep(retry_wait)
+                record = ttl_mod.Record.from_dict(session.store.load_ttl())
+                if outcome := still_due():  # extended or cleared meanwhile
+                    return outcome
+                session.load_status()
+                ok, second = run(Down(session, [], cascade=False).run) and not session.status.get("stages"), True
+            if not ok:
+                return give_up(
+                    "failed", f"down did not finish, twice, {ttl_mod.span(timedelta(seconds=retry_wait))} apart; the log says why"
+                )
+            message = "on the second try" if second else ""
             if record.teardown == "aws":
                 # The record stays to say what this build leaves behind (ttl.LEFTOVERS).
-                session.store.save_ttl(record.with_run("destroyed", "", log=log).to_dict())
+                session.store.save_ttl(record.with_run("destroyed", message, log=log).to_dict())
             else:
                 session.store.save_ttl(None)
+            tell(
+                "destroyed",
+                f"{env.name} was torn down by its TTL",
+                f"{env.name} ({env.region}) was torn down by its TTL{' ' + message if message else ''}. "
+                f"'suse-demo down -e {env.name}' removes the TTL's own pieces it leaves.",
+            )
             return "destroyed"
         finally:
             session.store.release()

@@ -98,9 +98,15 @@ class TtlSetting:
     after: str  # as written: 8h, 2d
     seconds: int
     teardown: str  # aws or local
+    warn_seconds: int = 3600  # how long before the expiry list, the TUI and the webhook warn
+    warn: str = ""  # as written; empty for the default
+    notify: str | None = None  # a secret reference to the webhook's URL (ttl_notify.py)
+    notify_format: str | None = None  # slack, discord, ntfy or json; None to tell from the URL
 
 
 TEARDOWNS = ("aws", "local")
+NOTIFY_FORMATS = ("slack", "discord", "ntfy", "json")
+DEFAULT_WARN = 3600
 
 
 def ttl_setting(raw: dict, problems: list[str]) -> TtlSetting | None:
@@ -124,7 +130,25 @@ def ttl_setting(raw: dict, problems: list[str]) -> TtlSetting | None:
     if seconds < 60:
         problems.append("ttl: an environment needs to live at least a minute")
         return None
-    return TtlSetting(str(entry["after"]).strip(), seconds, teardown)
+    warn, warn_seconds = str(entry.get("warn") or "").strip(), DEFAULT_WARN
+    if warn:
+        try:
+            warn_seconds = int(parse_duration(warn))
+        except ValueError as exc:
+            problems.append(f"ttl.warn: {exc}")
+            return None
+        if warn_seconds >= seconds:
+            problems.append(f"ttl.warn: {warn} is not shorter than the TTL ({entry['after']}), so the warning would come before the deploy")
+            return None
+    notify, notify_format = entry.get("notify"), None
+    if isinstance(notify, dict):
+        notify, notify_format = notify.get("url"), notify.get("format")
+    if notify is not None and teardown != "aws":
+        problems.append(
+            "ttl.notify needs teardown: aws, and so the s3 state backend: the warning and the teardown's outcome are sent from AWS"
+        )
+        return None
+    return TtlSetting(str(entry["after"]).strip(), seconds, teardown, warn_seconds, warn, notify, notify_format)
 
 
 @dataclass

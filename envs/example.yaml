@@ -24,6 +24,7 @@ tags:                                  # added to every resource, beside demo:en
   Owner: you
 
 # ttl: 8h                             # destroy it 8 hours after the first up (see 'suse-demo ttl')
+#   or { after: 8h, notify: op://vault/item/url }: a webhook warned an hour before, and told after
 
 network:
   domain: example.demo                 # private Route53 zone

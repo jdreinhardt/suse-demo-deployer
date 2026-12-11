@@ -84,7 +84,10 @@ two of build time. It needs a borrowed environment with S3 state, and is
 skipped otherwise. It takes 15 to 25 minutes, mostly waiting; the build
 runs as its own role, so only the `up` and `down` at either end use your
 credentials. Run it alone with `-k ttl_in_aws`. When the build fails, the
-test prints the end of its log.
+test prints the end of its log. Its `ttl.notify` is a fresh topic on the
+public ntfy.sh, which it reads back to check that the test ping, the warning
+and the teardown's outcome arrived; the messages hold only the environment's
+name and region.
 
 `test_plan_in_aws.py` runs `plan --json` on the webserver example without
 deploying it: OpenTofu reads real AWS (the image, the zones), and the

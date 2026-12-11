@@ -129,8 +129,8 @@ class Home(Screen):
             return
         heading = Text.assemble((row.name, "bold"), "  ", self._status(row), (f"  ·  updated {row.updated}" if row.updated else "", "dim"))
         if row.ttl is not None and row.ttl.active:
-            expired = row.ttl.expired()
-            heading = Text.assemble(heading, "\n", (f"TTL {row.ttl.describe()}", "red" if expired else "dim"))
+            style = "red" if row.ttl.expired() else "yellow" if row.ttl.soon(row.ttl_warn) else "dim"
+            heading = Text.assemble(heading, "\n", (f"TTL {row.ttl.describe()}", style))
         if row.estimate is not None:
             hourly = float(row.estimate.get("hourly") or 0)
             amount = f"{costs.money(hourly)} an hour, {costs.money(hourly * 24)} a day"

@@ -10,6 +10,12 @@ external component. About 20 to 30 minutes, mostly waiting, and a few cents:
 the NAT gateway for that long, and the build. It needs a borrowed
 environment with s3 state. Whatever happens, it ends with down, the TTL's
 pieces removed, and a sweep of anything still tagged demo:env=livettl.
+
+Its ttl.notify is a fresh topic on ntfy.sh, which keeps what it is sent for
+hours and gives it back to anyone who asks, so the test reads there that the
+test ping, the warning and the teardown's outcome all arrived through
+EventBridge. Topic names are unguessable but public: the messages hold only
+the environment's name and region, and the commands to run.
 """
 
 from __future__ import annotations
@@ -17,6 +23,8 @@ from __future__ import annotations
 import gzip
 import json
 import time
+import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -35,6 +43,9 @@ PARAMETER = f"/{NAME}/ttl-probe"
 TTL = "10m"  # longer than up takes, so the build does not wait on up's lock
 BUILD_WAIT = 30 * 60  # after the expiry: the schedule fires, the build installs and destroys
 POLL = 60
+WARN = "5m"  # after up has scheduled it, and before the expiry
+TOPIC = f"suse-demo-livettl-{uuid.uuid4().hex[:16]}"
+HOOK_VARIABLE = "SUSE_DEMO_LIVE_HOOK"
 
 
 @pytest.fixture
@@ -52,7 +63,7 @@ def write_env(workspace, live) -> Path:
         "aws": {k: live.aws[k] for k in ("region", "keypair", "private_key")},
         "state": live.state,
         "tags": live.tags,
-        "ttl": {"after": TTL, "teardown": "aws"},
+        "ttl": {"after": TTL, "teardown": "aws", "warn": WARN, "notify": f"env:{HOOK_VARIABLE}"},
         "network": {"domain": f"{NAME}.demo", "admin_cidrs": live.admin_cidrs},
         "components": {"networking": {}, "ttl-probe": {"source": f"path:{PROBE}"}},
     }
@@ -99,6 +110,23 @@ def pieces(live) -> list[str]:
         found.append(f"schedule {NAME}-ttl")
     except ClientError:
         pass
+    events = boto3.client("events", region_name=live.region)
+    for kind, describe in (("rule", events.describe_rule), ("API destination", events.describe_api_destination)):
+        try:
+            describe(Name=f"{NAME}-ttl-notify")
+            found.append(f"{kind} {NAME}-ttl-notify")
+        except ClientError:
+            pass
+    try:
+        events.describe_connection(Name=f"{NAME}-ttl-notify")
+        found.append(f"connection {NAME}-ttl-notify")
+    except ClientError:
+        pass
+    try:
+        iam.get_role(RoleName=f"{NAME}-ttl-notify")
+        found.append(f"role {NAME}-ttl-notify")
+    except ClientError:
+        pass
     listed = s3(live).list_objects_v2(Bucket=live.state["config"]["bucket"], Prefix=f"{NAME}/_demo/ttl/").get("KeyCount", 0)
     if listed:
         found.append(f"{listed} files under {NAME}/_demo/ttl/")
@@ -117,6 +145,24 @@ def log_tail(live, location: str | None, lines: int = 80) -> str:
     return "\n".join(text.splitlines()[-lines:])
 
 
+def heard() -> list[dict]:
+    """What the ntfy topic has been sent: each message's title and text."""
+    with urllib.request.urlopen(f"https://ntfy.sh/{TOPIC}/json?poll=1&since=all", timeout=30) as response:  # noqa: S310
+        lines = response.read().decode().splitlines()
+    return [m for m in (json.loads(line) for line in lines if line.strip()) if m.get("event") == "message"]
+
+
+def wait_to_hear(words: str, within: float = 180) -> dict:
+    """The first message whose title holds words, waiting for EventBridge to deliver it."""
+    deadline = time.time() + within
+    while True:
+        found = [m for m in heard() if words in m.get("title", "")]
+        if found or time.time() >= deadline:
+            assert found, f"ntfy.sh/{TOPIC} did not hear {words!r} in {within:.0f}s; it heard {[m.get('title') for m in heard()]}"
+            return found[0]
+        time.sleep(15)
+
+
 def vpcs(live) -> list[str]:
     tagged = [{"Name": "tag:demo:env", "Values": [NAME]}]
     return [v["VpcId"] for v in boto3.client("ec2", region_name=live.region).describe_vpcs(Filters=tagged)["Vpcs"]]
@@ -126,9 +172,10 @@ def done_stages(output: str) -> set[str]:
     return {line.split()[0] for line in output.splitlines() if len(line.split()) > 1 and line.split()[1] == "done"}
 
 
-def test_a_build_in_aws_tears_an_expired_environment_down(live, workspace, say):
+def test_a_build_in_aws_tears_an_expired_environment_down(live, workspace, say, monkeypatch):
     if live.state.get("backend") != "s3":
         pytest.skip("teardown: aws needs s3 state: borrow an environment whose state: is s3")
+    monkeypatch.setenv(HOOK_VARIABLE, f"https://ntfy.sh/{TOPIC}")
     assert not parameter_exists(live) and not vpcs(live), f"a previous run left {NAME} running; run 'suse-demo down -e {NAME}' first"
     path = write_env(workspace, live)
     finished = False
@@ -140,10 +187,21 @@ def test_a_build_in_aws_tears_an_expired_environment_down(live, workspace, say):
         say(f"up: networking and the probe, with ttl: {TTL} (teardown: aws); about 3 minutes")
         up = demo("up", "-e", NAME)
         assert "Teardown in AWS scheduled for" in up.output, up.output
+        assert "Ntfy webhook at ntfy.sh gets a warning at" in up.output, up.output
         assert parameter_exists(live) and vpcs(live)
         expires = datetime.fromisoformat(record(live)["expires"].replace("Z", "+00:00"))
         assert {f"role {NAME}-ttl-teardown", f"project {NAME}-ttl", f"schedule {NAME}-ttl"} <= set(pieces(live))
-        assert "teardown scheduled in AWS" in demo("validate", "-e", NAME).output
+        assert {f"rule {NAME}-ttl-notify", f"API destination {NAME}-ttl-notify", f"role {NAME}-ttl-notify"} <= set(pieces(live))
+        validated = demo("validate", "-e", NAME).output
+        assert "teardown scheduled in AWS" in validated and "the webhook at ntfy.sh is set up" in validated, validated
+
+        say(f"ttl ping, read back from ntfy.sh/{TOPIC}")
+        demo("ttl", "ping", "-e", NAME)
+        ping = wait_to_hear("a test from suse-demo")
+        assert "TTL notifications reach here" in ping["message"]
+        say(f"the warning, {WARN} before the expiry")
+        warning = wait_to_hear(f"{NAME} is torn down in 5m", within=10 * 60)
+        assert f"suse-demo ttl extend -e {NAME} 4h" in warning["message"]
 
         say(f"waiting for the expiry at {expires:%H:%M:%S} UTC and the build (up to {BUILD_WAIT // 60} minutes after)")
         deadline = expires.timestamp() + BUILD_WAIT
@@ -153,6 +211,8 @@ def test_a_build_in_aws_tears_an_expired_environment_down(live, workspace, say):
         assert last, f"no teardown had finished {BUILD_WAIT // 60} minutes after the expiry; see the {NAME}-ttl project in CodeBuild"
         assert last["result"] == "destroyed", f"the teardown {last['result']}: {last.get('message')}\n{log_tail(live, last.get('log'))}"
         say(f"torn down by the build; its log is {last.get('log')}")
+        destroyed = wait_to_hear(f"{NAME} was torn down by its TTL")
+        assert f"suse-demo down -e {NAME}" in destroyed["message"]
 
         assert not parameter_exists(live) and not vpcs(live)
         assert done_stages(demo("status", "-e", NAME).output) == set()
@@ -176,7 +236,7 @@ def cleanup(live, path: Path, say) -> None:
     try:
         demo("down", "-e", NAME, "-y", expect=None)
         env = load_environment(path, check=False)
-        if gone := ttl_aws.remove(env):  # pieces made before up saved the record, which down does not know of
+        if gone := ttl_aws.remove(env, webhook=True):  # pieces made before up saved the record, which down does not know of
             say(f"cleanup: removed {', '.join(gone)}")
         swept = demo("sweep", "-e", NAME, expect=None)
         if "Nothing tagged" not in swept.output:

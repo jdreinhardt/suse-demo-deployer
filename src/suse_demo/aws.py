@@ -310,7 +310,7 @@ def tagged_resources(env: Environment) -> list[str]:
             arns.extend(a for a in _tagged_arns(sess, env.name, "us-east-1") if a.split(":")[2] in GLOBAL_SERVICES)
         except (ClientError, BotoCoreError):
             pass  # an account that blocks us-east-1: the regional list still stands
-    return without_gone(sess, arns) + ttl_schedule(sess, env.name)
+    return list(dict.fromkeys(without_gone(sess, arns) + ttl_untagged(sess, env.name)))
 
 
 def without_gone(sess: boto3.Session, arns: list[str]) -> list[str]:
@@ -329,13 +329,30 @@ def without_gone(sess: boto3.Session, arns: list[str]) -> list[str]:
     return [a for a in arns if not ((parsed := _ec2_type_and_id(a)) and parsed[1] in gone)]
 
 
-def ttl_schedule(sess: boto3.Session, name: str) -> list[str]:
-    """The environment's TTL schedule, which cannot be tagged, found by its
-    name (ttl_aws.py): its ARN, or nothing."""
-    try:
-        return [sess.client("scheduler").get_schedule(Name=f"{name}-ttl", GroupName="default")["Arn"]]
-    except (ClientError, BotoCoreError):
-        return []  # none, or no permission to look: what is tagged still stands
+def ttl_untagged(sess: boto3.Session, name: str) -> list[str]:
+    """The environment's TTL pieces found by their names (ttl_aws.py,
+    ttl_notify.py): the teardown's and the warning's schedules and the
+    webhook's API destination and connection, which cannot be tagged, and its
+    rule, which is, so a sweep without tag:GetResources still finds it. Their
+    ARNs; none where there is none, or no permission to look."""
+    found = []
+    scheduler = sess.client("scheduler")
+    for schedule in (f"{name}-ttl", f"{name}-ttl-warn"):
+        try:
+            found.append(scheduler.get_schedule(Name=schedule, GroupName="default")["Arn"])
+        except (ClientError, BotoCoreError):
+            pass
+    events = sess.client("events")
+    for describe, key in (
+        (events.describe_rule, "Arn"),
+        (events.describe_api_destination, "ApiDestinationArn"),
+        (events.describe_connection, "ConnectionArn"),
+    ):
+        try:
+            found.append(describe(Name=f"{name}-ttl-notify")[key])
+        except (ClientError, BotoCoreError):
+            pass
+    return found
 
 
 def tagged_by_env(sess: boto3.Session, region: str) -> dict[str, dict[str, dict[str, str]]]:

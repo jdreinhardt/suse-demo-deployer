@@ -783,7 +783,9 @@ def ttl_show(env_name: str | None, folder: Path) -> None:
     rows = operations.ttl_rows(folder, env_name)
     if env_name:
         row = rows[0]
-        console.print(escape(operations.ttl_summary(row.env, row.record) or f"{row.env.name} has no TTL."), highlight=False)
+        style = operations.ttl_style(row.env, row.record)
+        line = escape(operations.ttl_summary(row.env, row.record) or f"{row.env.name} has no TTL.")
+        console.print(f"[{style}]{line}[/{style}]" if style != "dim" else line, highlight=False)
         if row.record is not None:
             console.print(
                 f"[dim]Set from ttl: {escape(row.record.after)} (teardown: {row.record.teardown}) on {ttl_mod.when(row.record.applied)}.[/dim]",
@@ -818,7 +820,8 @@ def ttl_show(env_name: str | None, folder: Path) -> None:
         elif record.torn_down:
             expires = Text("torn down", style="yellow")
         else:
-            expires = Text(ttl_mod.when(record.expires), style="red" if record.expired() else "")
+            style = operations.ttl_style(row.env, record)
+            expires = Text(ttl_mod.when(record.expires), style="" if style == "dim" else style)
         left = record.short() if record.pending and not record.expired() else ""
         table.add_row(row.env.name, record.after, expires, left, record.teardown)
     console.print(table)
@@ -848,6 +851,18 @@ def ttl_clear(env_name: str) -> None:
         console.print(f"{env.name} has no TTL.")
         return
     console.print(f"{env.name} no longer expires. The file's ttl: is not applied again while it stays in the file.")
+
+
+@ttl.command(name="ping")
+@ENV_OPTION
+def ttl_ping(env_name: str) -> None:
+    """Send a test to the environment's webhook (ttl.notify), as the warning goes."""
+    host = operations.ttl_ping(REPORT, env_name)
+    console.print(
+        f"[green]✔[/green] Sent a test to the webhook at {escape(host)}; it should arrive within a minute. If it does not, "
+        "EventBridge's FailedInvocations metric for the rule says the webhook refused it.",
+        highlight=False,
+    )
 
 
 @ttl.command(name="down")
@@ -929,8 +944,14 @@ def permissions_cmd(env_name: str, components: tuple[str, ...], as_policy: bool)
         raise DemoError(f"{', '.join(unknown)} not in {env.file}")
     names = graph.with_dependencies(env, list(components)) if components else list(env.enabled())
     # This machine's copy of the TTL record, since this needs no AWS access.
-    ttl = permissions_mod.ttl_in_aws(env, backend_mod.cached_ttl(env.paths.ttl))
-    needs = permissions_mod.needed(env, set(names), for_policy=as_policy, ttl=ttl)
+    record = backend_mod.cached_ttl(env.paths.ttl)
+    needs = permissions_mod.needed(
+        env,
+        set(names),
+        for_policy=as_policy,
+        ttl=permissions_mod.ttl_in_aws(env, record),
+        webhook=permissions_mod.webhook_in_aws(env, record),
+    )
     if as_policy:
         document = permissions_mod.policy(env, needs)
         click.echo(json.dumps(document, indent=2))

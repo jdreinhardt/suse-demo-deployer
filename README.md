@@ -128,11 +128,52 @@ ttl:
   deploying anything and says so: it never falls back to local teardown by
   itself. An environment whose teardown needs secrets or runs a playbook
   cannot be torn down this way, and `validate` says to use `teardown: local`.
-  The build's log goes to `<env>/_demo/ttl/logs/` in the bucket, and a
-  teardown that fails is shown by `ttl show` with the log's location.
+  The build's log goes to `<env>/_demo/ttl/logs/` in the bucket. A down that
+  fails is tried once more after 10 minutes, since AWS often takes that long
+  to let go of what a deleted load balancer or cluster held; a teardown that
+  still fails is shown by `ttl show` with the log's location.
 - **`teardown: local`.** Nothing is created in AWS. `suse-demo ttl down`
   destroys every environment in `envs/` that has expired, asking first unless
   given `-y`. Run it yourself, or from a scheduler of your own.
+
+### TTL notifications
+
+`list`, `ttl show` and the TUI show an expiry in yellow once it is within
+`warn` of now (1 hour unless the file says), and in red once it has passed.
+With `teardown: aws`, a webhook can be told too, so the warning reaches you
+when nothing of the tool is running:
+
+```yaml
+ttl:
+  after: 2d
+  warn: 2h                               # when to warn; default 1h
+  notify: op://Demos/ttl-webhook/url     # or env:NAME, or file:path
+  # notify: { url: env:DEMO_HOOK, format: ntfy }
+```
+
+`notify` is a secret reference to the webhook's URL, never the URL itself.
+Slack (`hooks.slack.com`), Discord (`discord.com/api/webhooks/...`) and ntfy
+(`ntfy.sh/<topic>`, or a host named `ntfy.*`) are told from the URL; any
+other gets a JSON body with `text`, `title`, `env`, `event` and `expires`,
+which Mattermost, Google Chat and most others read. `format:` (`slack`,
+`discord`, `ntfy` or `json`) overrides the guess. The webhook hears:
+
+- the warning, `warn` before the expiry, with the command that keeps the
+  environment (`suse-demo ttl extend -e <name> 4h`);
+- what the teardown came to: torn down, retrying after a failed down, or
+  failed, refused or gave up, with what to run and where the log is.
+
+`up` reads the URL and hands it to EventBridge in your account, where an API
+destination posts to it: the rule, API destination, connection and role are
+named `<env>-ttl-notify`, and the warning's schedule `<env>-ttl-warn`. The
+URL is never written to `.build/`, the snapshot or a log, but anyone in the
+account who may describe EventBridge's API destinations can read it.
+EventBridge keeps the connection's placeholder header in Secrets Manager,
+about $0.40 a month while the environment exists. `ttl extend` moves the
+warning, a new URL takes effect at the next `up`, and removing `notify`,
+`ttl clear` or `down` removes it all. `suse-demo ttl ping -e <name>` sends a
+test the same way. Why a webhook and not email:
+[decision 0010](docs/decisions/0010-ttl-webhook-through-eventbridge.md).
 
 ## Prerequisites
 
@@ -320,6 +361,7 @@ suse-demo sweep --orphans [--region R]      what is tagged for an env no file na
 suse-demo ttl show [-e ENV]                 when environments expire, and who tears them down
 suse-demo ttl extend -e ENV DURATION        move an expiry later: 30m, 4h, 2d
 suse-demo ttl clear -e ENV                  remove an expiry
+suse-demo ttl ping -e ENV                   send a test to the environment's webhook (ttl.notify)
 suse-demo ttl down [-e ENV] [-y]            take down every environment that has expired
 suse-demo list                              every environment in envs/
 suse-demo unlock -e ENV                     release a lock left by a run that died

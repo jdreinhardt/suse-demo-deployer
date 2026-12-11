@@ -35,6 +35,8 @@ POLICY_ONLY_ACTIONS = {
         "ec2:DescribeAddresses", "ec2:DescribeNetworkInterfaces", "ec2:DescribeManagedPrefixLists",
         # What a TTL's teardown in AWS leaves (ttl_aws.py).
         "scheduler:GetSchedule", "scheduler:DeleteSchedule", "codebuild:DeleteProject",
+        "events:DescribeRule", "events:ListTargetsByRule", "events:RemoveTargets", "events:DeleteRule",
+        "events:DescribeConnection", "events:DeleteConnection", "events:DescribeApiDestination", "events:DeleteApiDestination",
     ],
 }  # fmt: skip
 # IAM actions on the roles and instance profiles components create. Their names
@@ -62,6 +64,22 @@ TTL_ROLE_ACTIONS = [
 ]  # fmt: skip
 TTL_PROJECT_ACTIONS = ["codebuild:BatchGetProjects", "codebuild:CreateProject", "codebuild:UpdateProject", "codebuild:DeleteProject"]
 TTL_SCHEDULE_ACTIONS = ["scheduler:GetSchedule", "scheduler:CreateSchedule", "scheduler:UpdateSchedule", "scheduler:DeleteSchedule"]
+# A TTL's webhook (ttl_notify.py): the rule, the API destination and the
+# connection named <env>-ttl-notify, the secret EventBridge keeps the
+# connection's header in, and putting events on the default bus (ttl ping).
+# Its role and its schedule (<env>-ttl-warn) come under the two lists above.
+TTL_RULE_ACTIONS = [
+    "events:PutRule", "events:DescribeRule", "events:DeleteRule", "events:PutTargets", "events:RemoveTargets",
+    "events:ListTargetsByRule", "events:TagResource",
+]  # fmt: skip
+TTL_CONNECTION_ACTIONS = ["events:CreateConnection", "events:DescribeConnection", "events:DeleteConnection"]
+TTL_DESTINATION_ACTIONS = [
+    "events:CreateApiDestination", "events:DescribeApiDestination", "events:UpdateApiDestination", "events:DeleteApiDestination",
+]  # fmt: skip
+TTL_SECRET_ACTIONS = [
+    "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret", "secretsmanager:PutSecretValue",
+    "secretsmanager:UpdateSecret", "secretsmanager:DeleteSecret", "secretsmanager:TagResource",
+]  # fmt: skip
 # Services with no region: aws:RequestedRegion is us-east-1 for them whatever
 # region the environment is in, so a region condition would block them.
 GLOBAL_SERVICES = {"iam", "route53", "sts", "organizations", "cloudfront"}
@@ -119,12 +137,23 @@ def ttl_in_aws(env: Environment, record: dict | None = None) -> bool:
     return bool(record) and record.get("teardown") == "aws" and not record.get("cleared")
 
 
+def webhook_in_aws(env: Environment, record: dict | None = None) -> bool:
+    """Whether env has, or is to have, a TTL webhook's pieces (ttl_notify.py):
+    its file sets ttl.notify, or its TTL record says an up created them."""
+    if env.backend != "s3":
+        return False
+    if env.ttl is not None and env.ttl.notify is not None and env.ttl.teardown == "aws":
+        return True
+    return bool(record) and bool(record.get("webhook"))
+
+
 def needed(
     env: Environment,
     names: list[str] | set[str] | None = None,
     for_policy: bool = False,
     account: str = "*",
     ttl: bool | None = None,
+    webhook: bool | None = None,
 ) -> Needs:
     """What the components in names (default: every enabled one) and the tool need.
 
@@ -133,7 +162,8 @@ def needed(
     "*", the simulator needs the real one. ttl says whether to add what a TTL
     with teardown: aws needs: by default, when the file asks for one; callers
     that have the TTL record pass ttl_in_aws(env, record), which also covers
-    a teardown still scheduled after ttl: left the file."""
+    a teardown still scheduled after ttl: left the file. webhook is the same
+    for ttl.notify's pieces (webhook_in_aws)."""
     part = partition(env.region)
     iam = f"arn:{part}:iam::{account}"
     needs = Needs()
@@ -160,8 +190,21 @@ def needed(
             needs.add(action, "the TTL", f"{iam}:role/{env.name}-*", "DemoRoles")
         for action in TTL_PROJECT_ACTIONS:
             needs.add(action, "the TTL", f"arn:{part}:codebuild:{env.region}:{account}:project/{env.name}-ttl", "DemoTtlProject")
-        for action in TTL_SCHEDULE_ACTIONS:
-            needs.add(action, "the TTL", f"arn:{part}:scheduler:{env.region}:{account}:schedule/default/{env.name}-ttl", "DemoTtlSchedule")
+        for action in TTL_SCHEDULE_ACTIONS:  # <env>-ttl, and the webhook's <env>-ttl-warn
+            needs.add(action, "the TTL", f"arn:{part}:scheduler:{env.region}:{account}:schedule/default/{env.name}-ttl*", "DemoTtlSchedule")
+    if (webhook_in_aws(env) if webhook is None else webhook) and env.backend == "s3":
+        events = f"arn:{part}:events:{env.region}:{account}"
+        hook = f"{env.name}-ttl-notify"
+        for action in TTL_RULE_ACTIONS:
+            needs.add(action, "the TTL", f"{events}:rule/{hook}", "DemoTtlRule")
+        for action in TTL_CONNECTION_ACTIONS:
+            needs.add(action, "the TTL", f"{events}:connection/{hook}/*", "DemoTtlConnection")
+        for action in TTL_DESTINATION_ACTIONS:
+            needs.add(action, "the TTL", f"{events}:api-destination/{hook}/*", "DemoTtlApiDestination")
+        needs.add("events:PutEvents", "the TTL", f"{events}:event-bus/default", "DemoTtlBus")
+        secret = f"arn:{part}:secretsmanager:{env.region}:{account}:secret:events!connection/{hook}/*"
+        for action in TTL_SECRET_ACTIONS:
+            needs.add(action, "the TTL", secret, "DemoTtlSecret")
     if env.backend == "s3":
         # Bucket policies are often limited to the bucket, so simulate (and
         # grant) against it rather than "*".

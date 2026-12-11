@@ -723,6 +723,14 @@ async def test_a_ttl_is_checked_as_validate_checks_it(workspace):
     assert file.read_text() == before
 
 
+async def test_a_changed_ttl_keeps_its_warning_and_webhook(workspace):
+    file = example(ttl="{ after: 8h, warn: 30m, notify: 'env:DEMO_HOOK' }")
+    await edit_ttl(file, "2d")
+    assert yaml.safe_load(file.read_text())["ttl"] == {"after": "2d", "warn": "30m", "notify": "env:DEMO_HOOK"}
+    await edit_ttl(file, "1d", teardown="local")  # which notify cannot work with: refused, the file unchanged
+    assert yaml.safe_load(file.read_text())["ttl"]["after"] == "2d"
+
+
 async def test_an_unchanged_ttl_is_left_as_written(workspace):
     file = example(ttl="{ after: 8h, teardown: aws }")  # says what 8h alone would
     before = file.read_text()

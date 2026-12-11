@@ -199,7 +199,8 @@ class EnvironmentScreen(Screen):
             advice = operations.lock_advice(lock, alive, died)
         estimate = operations.saved_estimate(env)
         ttl = operations.ttl_cost(env, record, float(estimate.get("hourly") or 0)) if estimate else None
-        bridge.deliver(self, self.show, env, rows, outputs, notes, advice, operations.ttl_summary(env, record) or "", (estimate, ttl))
+        ttl_line = (operations.ttl_summary(env, record) or "", operations.ttl_style(env, record))
+        bridge.deliver(self, self.show, env, rows, outputs, notes, advice, ttl_line, (estimate, ttl))
 
     def show_problem(self, message: str) -> None:
         self.query_one("#env-summary", Static).update(f"[red]{escape(message)}[/red]")
@@ -215,7 +216,7 @@ class EnvironmentScreen(Screen):
         outputs: dict,
         notes: list[str] | None = None,
         lock_advice: str = "",
-        ttl_line: str = "",
+        ttl_line: tuple[str, str] = ("", "dim"),  # the line, and its style (operations.ttl_style)
         estimate: tuple[dict | None, tuple[float, float, bool] | None] = (None, None),
     ) -> None:
         self.env = env
@@ -233,7 +234,7 @@ class EnvironmentScreen(Screen):
             notes.append(lock_advice)
         self.query_one("#env-summary", Static).update(
             f"[b]{escape(env.name)}[/b] in {escape(env.region)} · components: {escape(', '.join(env.enabled()))}{off} · state: {escape(where)}\n"
-            + (f"[dim]{escape(ttl_line)}[/dim]\n" if ttl_line else "")
+            + (f"[{ttl_line[1]}]{escape(ttl_line[0])}[/{ttl_line[1]}]\n" if ttl_line[0] else "")
             + (f"[yellow]{escape(' '.join(notes))}[/yellow]" if notes else f"[dim]{escape(CLI_ONLY)}[/dim]")
         )
         if not self.running:  # Down only when something may be up; unknown progress counts

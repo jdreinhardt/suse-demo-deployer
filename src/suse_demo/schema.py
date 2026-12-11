@@ -192,6 +192,7 @@ def component_entry_schema(inputs: dict, name: str) -> dict:
 
 TTL_PATTERN = r"^(\d+d)?(\d+h)?(\d+m)?(\d+s)?$"
 TTL_RULE = "a duration such as 30m, 8h, 2d or 1d12h"
+NOTIFY_RULE = "the webhook's URL, as a reference, never the value: env:NAME, op://vault/item/field or file:path"
 
 ENV_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -259,6 +260,30 @@ ENV_SCHEMA: dict[str, Any] = {
                         "teardown": {
                             "enum": ["aws", "local"],
                             "description": "who tears it down: aws (the default with the s3 backend) or local",
+                        },
+                        "warn": {
+                            "type": "string",
+                            "pattern": TTL_PATTERN,
+                            "description": "how long before the expiry to warn, such as 1h (the default) or 30m",
+                        },
+                        "notify": {
+                            "anyOf": [
+                                {"type": "string", "pattern": SECRET_REF_PATTERN, "description": NOTIFY_RULE},
+                                {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": ["url"],
+                                    "properties": {
+                                        "url": {"type": "string", "pattern": SECRET_REF_PATTERN, "description": NOTIFY_RULE},
+                                        "format": {
+                                            "enum": ["slack", "discord", "ntfy", "json"],
+                                            "description": "the body to send; by default told from the URL, else json",
+                                        },
+                                    },
+                                },
+                            ],
+                            "description": "a webhook (Slack, Discord, ntfy or any that takes JSON) told of the warning and the "
+                            "teardown's outcome; needs teardown: aws",
                         },
                     },
                 },
