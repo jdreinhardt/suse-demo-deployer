@@ -86,5 +86,12 @@ runs as its own role, so only the `up` and `down` at either end use your
 credentials. Run it alone with `-k ttl_in_aws`. When the build fails, the
 test prints the end of its log.
 
+`test_plan_costs.py` runs `plan --json` on the webserver example without
+deploying it: OpenTofu reads real AWS (the image, the zones), and the
+estimate must price the NAT gateway, the instance, its public address and
+the zones, with nothing left unpriced. Nothing is created, so
+it costs nothing; it takes two to four minutes, mostly `tofu init`. Its
+environment is `liveplan`. Run it alone with `-k plan_costs`.
+
 The plan, and what each tier covers, is in
 [docs/DESIGN.md](../docs/DESIGN.md#before-phase-4-loose-ends-then-a-test-suite).
