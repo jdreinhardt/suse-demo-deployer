@@ -372,11 +372,26 @@ def outputs(env_name: str, components: tuple[str, ...], show_all: bool, as_json:
 
 
 @cli.command()
-@ENV_OPTION
-@click.option("--delete", is_flag=True, help="Delete what is found (asks first)")
+@click.option(
+    "-e",
+    "--env",
+    "env_name",
+    metavar="ENV",
+    help="Environment: a name in envs/ or a path to a YAML file. Without it, every file in envs/",
+    shell_complete=_complete_env,
+)
+@click.option("--delete", is_flag=True, help="Delete what is found (asks first); needs -e")
 @click.option("-y", "--yes", is_flag=True, help="With --delete: do not ask for confirmation")
-def sweep(env_name: str, delete: bool, yes: bool) -> None:
-    """List AWS resources still tagged demo:env=<name>; --delete removes them."""
+def sweep(env_name: str | None, delete: bool, yes: bool) -> None:
+    """List AWS resources still tagged demo:env=<name>; --delete removes them.
+
+    Without -e, lists what is left for every environment file in envs/."""
+    if env_name is None:
+        if delete:
+            raise click.UsageError("--delete needs -e ENV: sweep deletes one environment's resources at a time.")
+        if not operations.sweep_all(REPORT, Path("envs")):
+            sys.exit(1)
+        return
     result = operations.sweep(
         REPORT, env_name, delete=delete, yes=yes, hint=f"'suse-demo sweep -e {env_name} --delete' deletes them, after asking."
     )

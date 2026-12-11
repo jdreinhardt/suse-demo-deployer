@@ -403,6 +403,46 @@ def sweep(r: Reporter, env_name: str, delete: bool = False, yes: bool = False, h
     return "deleted"
 
 
+def sweep_all(r: Reporter, folder: Path) -> bool:
+    """sweep's listing for every environment file in folder: what a failed down
+    or a lost .build/ left behind, wherever it was. Files that name the same
+    environment in the same account and region are looked at once. False when
+    a file does not load or AWS could not be asked about one."""
+    files = sorted(folder.glob("*.yaml"))
+    if not files:
+        r.out.print(f"No environment files in {escape(str(folder))}/.")
+        return True
+    ok = True
+    seen: set[tuple] = set()
+    found: list[str] = []
+    for file in files:
+        try:
+            env = load_environment(file, check=False)
+        except DemoError as exc:
+            r.err.print(f"[yellow]![/yellow] {escape(file.name)} does not load: {escape(str(exc).splitlines()[0])}", highlight=False)
+            ok = False
+            continue
+        key = (env.name, env.region, env.aws.get("profile"))
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if sweep(r, str(file)) == "listed":
+                found.append(env.name)
+        except (ClientError, BotoCoreError, DemoError) as exc:
+            r.err.print(
+                f"[yellow]![/yellow] {escape(env.name)}: could not ask AWS ({escape(type(exc).__name__)}: {escape(str(exc))})",
+                highlight=False,
+            )
+            ok = False
+    if found:
+        r.out.print(
+            f"[dim]'suse-demo down -e <name>' is the clean way while the state is there; 'suse-demo sweep -e <name> --delete' "
+            f"deletes what is listed, after asking. Left: {escape(', '.join(found))}.[/dim]"
+        )
+    return ok
+
+
 # --- What there is to show ----------------------------------------------------------
 
 

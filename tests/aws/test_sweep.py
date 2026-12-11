@@ -365,3 +365,26 @@ async def test_the_tui_lists_then_deletes_after_asking(env_file):
     deleted = await sweep_and_answer("yes")
     assert "Deleted 10 of 10." in deleted, deleted
     assert found["vpc"] not in {v["VpcId"] for v in ec2().describe_vpcs()["Vpcs"]}
+
+
+def test_without_an_env_every_file_is_looked_at(env_file):
+    env_file.env({"app": {"src": "app"}}, name="t2")
+    env_file.env({"app": {"src": "app"}}, name="t3")
+    network("t2")
+    out = env_file.demo("sweep").output
+    assert "Nothing tagged demo:env=t1 in us-east-2." in out and "Nothing tagged demo:env=t3 in us-east-2." in out
+    assert "10 resources still tagged demo:env=t2 in us-east-2" in out
+    assert "deletes what is listed, after asking. Left: t2." in out
+
+
+def test_without_an_env_delete_is_refused(env_file):
+    network()
+    result = env_file.demo("sweep", "--delete", "-y", expect=2)
+    assert "--delete needs -e ENV" in result.output
+    assert "10 resources still tagged demo:env=t1" in env_file.demo("sweep").output
+
+
+def test_a_file_that_does_not_load_is_named_and_the_rest_still_looked_at(env_file):
+    (env_file.root / "envs" / "broken.yaml").write_text("name: [\n")
+    result = env_file.demo("sweep", expect=1)
+    assert "broken.yaml does not load" in result.output and "Nothing tagged demo:env=t1" in result.output

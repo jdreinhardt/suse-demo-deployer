@@ -53,6 +53,9 @@ suse-demo down -e <name>     # destroys every component, in reverse order
 suse-demo sweep -e <name>    # lists anything still tagged for the environment
 ```
 
+`suse-demo sweep` without `-e` lists what is left for every file in
+`envs/`, a quick check that nothing is still running anywhere.
+
 `down` touches only this environment; other environments in the same bucket
 are left alone. Prefer it while the state is intact.
 
@@ -303,8 +306,8 @@ suse-demo component pack FOLDER [-o DIR]    archive a component, print its sha25
 suse-demo component check-permissions       compare the AWS calls each stage made
               -e ENV [COMPONENTS]           (from CloudTrail) with permissions:
               [--since WHEN] [--user NAME]
-suse-demo sweep -e ENV                      AWS resources still tagged with the env
-              [--delete] [-y]               --delete removes them, after asking
+suse-demo sweep [-e ENV]                    AWS resources still tagged for the env, or
+              [--delete] [-y]               for each in envs/; --delete (with -e) removes them
 suse-demo ttl show [-e ENV]                 when environments expire, and who tears them down
 suse-demo ttl extend -e ENV DURATION        move an expiry later: 30m, 4h, 2d
 suse-demo ttl clear -e ENV                  remove an expiry
