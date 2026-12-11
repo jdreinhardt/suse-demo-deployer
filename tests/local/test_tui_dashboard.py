@@ -393,3 +393,25 @@ async def test_estimate_fills_the_costs_tab_and_is_kept(project):
         screen = app.screen
         await until(pilot, lambda: screen.env is not None)
         assert "Estimated just now" in shown_text(screen.query_one("#costs"))
+
+
+async def test_keys_lists_each_screen_s_shortcuts(project):
+    from suse_demo.tui.modals import Shortcuts
+
+    project.env()
+    app = DemoApp(envs=Path("envs"))
+    async with app.run_test(size=(160, 50)) as pilot:
+        await pilot.press("question_mark")
+        await until(pilot, lambda: isinstance(app.screen, Shortcuts) and app.screen.is_mounted)
+        home_keys = dict(app.screen.keys)
+        await pilot.press("escape")
+        await until(pilot, lambda: not isinstance(app.screen, Shortcuts))
+        await pilot.press("enter")
+        await until(pilot, lambda: isinstance(app.screen, EnvironmentScreen) and app.screen.env is not None)
+        app.screen.query_one("#keys", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, Shortcuts) and app.screen.is_mounted)
+        env_keys = dict(app.screen.keys)
+        app.screen.query_one("#close", Button).press()
+        await until(pilot, lambda: isinstance(app.screen, EnvironmentScreen))
+    assert home_keys["Enter"] == "Open" and home_keys["q"] == "Quit"
+    assert env_keys["c"] == "Estimate costs" and env_keys["Esc"] == "Back"

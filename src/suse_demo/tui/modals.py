@@ -1,4 +1,5 @@
-"""Questions over the current screen: yes/no, trusting a component, editing one entry."""
+"""Dialogs over the current screen: yes/no, trusting a component, editing one
+entry, and the keyboard shortcuts."""
 
 from __future__ import annotations
 
@@ -40,6 +41,56 @@ class Confirm(ModalScreen[bool]):
 
     def action_no(self) -> None:
         self.dismiss(False)
+
+
+def key_name(key: str) -> str:
+    """A binding's key as people write it: ctrl+n is Ctrl+N, escape is Esc."""
+    names = {"escape": "Esc", "enter": "Enter", "question_mark": "?", "tab": "Tab"}
+    return "+".join(names.get(part, part.capitalize() if len(part) > 1 else part) for part in key.split("+"))
+
+
+# Keys every screen has, from the app and Textual, after the screen's own.
+APP_KEYS = [
+    ("?", "These shortcuts"),
+    ("Tab / Shift+Tab", "Move between controls"),
+    ("Ctrl+P", "Command palette"),
+    ("Ctrl+Q", "Quit (refused while a run is going)"),
+]
+
+
+class Shortcuts(ModalScreen[None]):
+    """The current screen's keyboard shortcuts: its bindings, then the app's.
+    Escape, ? or Close closes it."""
+
+    BINDINGS = [Binding("escape", "close", "Close"), Binding("question_mark", "close", "Close")]
+
+    def __init__(self, title: str, keys: list[tuple[str, str]]):
+        super().__init__()
+        self.heading, self.keys = title, keys
+
+    def compose(self) -> ComposeResult:
+        from rich.table import Table
+
+        table = Table(box=None, pad_edge=False, show_header=False)
+        table.add_column(style="bold", no_wrap=True)
+        table.add_column()
+        for key, what in [*self.keys, *APP_KEYS]:
+            table.add_row(key, what)
+        with Vertical(classes="dialog narrow"):
+            yield Static(f"[b]Keys: {escape(self.heading)}[/b]", classes="question")
+            yield Static(table)
+            with Horizontal(classes="buttons"):
+                yield Button("Close", id="close", variant="primary", compact=True)
+
+    def on_mount(self) -> None:
+        self.query_one("#close", Button).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.dismiss(None)
+
+    def action_close(self) -> None:
+        self.dismiss(None)
 
 
 class TrustReview(ModalScreen[bool]):

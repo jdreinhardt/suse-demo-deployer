@@ -3,7 +3,8 @@
  * - Every control is compact: one line, no border, on $surface. Focus tints
  *   it with $primary, a problem with $error.
  * - Every button is compact. A row of them is a .bar: one line on $panel,
- *   under the header (home, environment) or above the footer (wizard).
+ *   under the header (a screen's actions) or at the very bottom (Keys at
+ *   the left; the way out, and the wizard's steps, at the right).
  * - Text is padded 1 from the edge in bars and notes, 2 in pages; a field
  *   is its label, description, control, hint and problem, then a blank line.
  */
@@ -29,14 +30,22 @@ Button {
     min-width: 10;
 }
 
-/* The way out of a screen (Quit, Back) and the wizard's steps: at the right,
-   just above the footer. */
+/* The bottom bar: Keys at the left, then the way out of a screen (Quit,
+   Back) or the wizard's steps at the right. */
 .bar.nav, #wizard-buttons {
-    align-horizontal: right;
+    dock: bottom;
 }
 
 .bar.nav Button, #wizard-buttons Button {
     margin: 0 0 0 1;
+}
+
+.bar.nav #keys, #wizard-buttons #keys {
+    margin: 0;
+}
+
+.bar .spacer {
+    width: 1fr;
 }
 
 .bar Checkbox {
@@ -244,7 +253,7 @@ TextArea.lines, TextArea.yaml {
 
 /* --- Dialogs ------------------------------------------------------------------ */
 
-Confirm, TrustReview, EntryEditor {
+Confirm, TrustReview, EntryEditor, Shortcuts {
     align: center middle;
 }
 
@@ -263,6 +272,10 @@ Confirm, TrustReview, EntryEditor {
 
 .dialog.wide {
     width: 100;
+}
+
+.dialog.narrow {
+    width: 60;
 }
 
 .dialog .question {

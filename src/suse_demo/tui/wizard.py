@@ -27,7 +27,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.suggester import SuggestFromList
-from textual.widgets import Button, ContentSwitcher, Footer, Header, Input, Label, OptionList, Select, SelectionList, Static
+from textual.widgets import Button, ContentSwitcher, Header, Input, Label, OptionList, Select, SelectionList, Static
 from textual.widgets.option_list import Option
 from textual.widgets.selection_list import Selection
 
@@ -272,11 +272,12 @@ class Wizard(Screen[Path | None]):
                         yield Static("", id="review-aws")
                         yield Static("", id="review-text")
         with Horizontal(id="wizard-buttons", classes="bar"):
+            yield Button("Keys", id="keys", compact=True, tooltip="Keyboard shortcuts (?)")
+            yield Static(classes="spacer")
             yield Button("Back", id="back", compact=True)
             yield Button("Next", id="next", variant="primary", compact=True)
             yield Button("Write", id="write", variant="success", disabled=True, compact=True)
             yield Button("Cancel", id="cancel", compact=True)
-        yield Footer()
 
     def on_mount(self) -> None:
         self.title = "suse-demo · " + (f"edit {self.path.name}" if self.path else "new environment")
@@ -496,6 +497,7 @@ class Wizard(Screen[Path | None]):
             "my-ip": self.lookup_ip,
             "check-aws": self.action_check_aws,
             "ext-add": self.action_add_external,
+            "keys": self.app.action_keys,
         }
         if event.button.id in handlers:
             event.stop()

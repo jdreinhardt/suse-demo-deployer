@@ -6,15 +6,19 @@ from collections.abc import Callable
 from pathlib import Path
 
 from textual.app import App
+from textual.binding import Binding
+from textual.screen import ModalScreen
 
 from .environment import EnvironmentScreen
 from .home import Home
+from .modals import Shortcuts, key_name
 from .wizard import Wizard
 
 
 class DemoApp(App):
     CSS_PATH = "app.tcss"
     TITLE = "suse-demo"
+    BINDINGS = [Binding("question_mark", "keys", "Keys", show=False)]
 
     def __init__(self, start: str = "home", env_name: str | None = None, new_name: str | None = None, envs: Path = Path("envs")):
         super().__init__()
@@ -40,6 +44,15 @@ class DemoApp(App):
                 )
                 return
         self.exit()
+
+    def action_keys(self) -> None:
+        """The shortcuts of the screen in front, from its bindings. Not over a
+        dialog: its own buttons are all it has."""
+        screen = self.screen
+        if isinstance(screen, ModalScreen):
+            return
+        keys = [(key_name(b.key), b.description) for b in screen.BINDINGS if isinstance(b, Binding)]
+        self.push_screen(Shortcuts(screen.title or self.title, keys))
 
     def _wizard_alone(self, written: Path | None) -> None:
         self.written = written

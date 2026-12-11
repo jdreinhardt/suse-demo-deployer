@@ -16,7 +16,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, DataTable, Footer, Header, Static
+from textual.widgets import Button, DataTable, Header, Static
 
 from .. import costs, operations
 from . import bridge
@@ -27,7 +27,7 @@ ON_ENV = ("open", "edit", "validate", "up", "down", "sweep")
 
 class Home(Screen):
     BINDINGS = [
-        Binding("enter", "open", "Open", show=False),
+        Binding("enter", "open", "Open"),
         Binding("n", "new", "New"),
         Binding("e", "edit", "Edit"),
         Binding("v", "validate", "Validate"),
@@ -59,8 +59,9 @@ class Home(Screen):
         with VerticalScroll(id="env-detail", classes="panel"):
             yield Static("", id="env-stages")
         with Horizontal(classes="bar nav"):
+            yield Button("Keys", id="keys", compact=True, tooltip="Keyboard shortcuts (?)")
+            yield Static(classes="spacer")
             yield Button("Quit", id="quit", compact=True)
-        yield Footer()
 
     def on_mount(self) -> None:
         self.title = "suse-demo"
@@ -183,6 +184,9 @@ class Home(Screen):
         event.stop()
         if event.button.id == "quit":
             self.app.exit()
+            return
+        if event.button.id == "keys":
+            self.app.action_keys()
             return
         getattr(self, f"action_{event.button.id}")()
 

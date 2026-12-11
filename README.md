@@ -446,8 +446,9 @@ TUI's Costs tab shows it in full.
 - **Offline.** Without AWS (logged out, offline) it still shows the plan:
   every stage and what it waits for, with the progress this machine last saw.
 
-Quit (home) and Back (an environment) sit at the bottom right, where the
-wizard's buttons are.
+The bar at the bottom has Keys at the left, which lists the screen's
+keyboard shortcuts (`?` does too), and the way out at the right: Quit on the
+home screen, Back on an environment's, and the wizard's steps.
 
 ![The home screen](docs/images/tui-home.svg)
 

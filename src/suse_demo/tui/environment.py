@@ -30,7 +30,6 @@ from textual.widgets import (
     Button,
     Checkbox,
     DataTable,
-    Footer,
     Header,
     ProgressBar,
     RichLog,
@@ -56,7 +55,7 @@ CLI_ONLY = "Also from the command line: suse-demo migrate-state, update, compone
 class EnvironmentScreen(Screen):
     BINDINGS = [
         Binding("v", "validate", "Validate"),
-        Binding("c", "estimate", "Costs"),
+        Binding("c", "estimate", "Estimate costs"),
         Binding("u", "up", "Up"),
         Binding("d", "down", "Down"),
         Binding("s", "stop", "Stop"),
@@ -112,8 +111,9 @@ class EnvironmentScreen(Screen):
                 with VerticalScroll():
                     yield Static("", id="file")
         with Horizontal(classes="bar nav"):
+            yield Button("Keys", id="keys", compact=True, tooltip="Keyboard shortcuts (?)")
+            yield Static(classes="spacer")
             yield Button("Back", id="back", compact=True)
-        yield Footer()
 
     def on_mount(self) -> None:
         table = self.query_one("#stages", DataTable)
@@ -308,6 +308,9 @@ class EnvironmentScreen(Screen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
+        if action == "keys":
+            self.app.action_keys()
+            return
         if action in ("validate", "estimate", "up", "down", "stop", "sweep", "unlock", "edit", "back"):
             getattr(self, f"action_{action}")()
 
