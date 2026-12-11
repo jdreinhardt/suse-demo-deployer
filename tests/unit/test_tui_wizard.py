@@ -44,9 +44,18 @@ async def press(pilot, button: str) -> None:
     await pilot.pause()
 
 
-async def next_step(pilot) -> str:
+async def next_step(pilot, wait: float = 10) -> str:
+    """Presses Next and waits for the wizard to settle: on the next step, or
+    on this one with its problems shown. Leaving the components step awaits
+    mounting each component's page, which a single pause does not cover on
+    a slow machine."""
     wizard = pilot.app.screen
+    before = wizard.step
     await press(pilot, "next")
+    for _ in range(int(wait / 0.05)):
+        if not wizard.moving and (wizard.step != before or problems(wizard)):
+            break
+        await pilot.pause(0.05)
     return wizard.steps[wizard.step]
 
 
