@@ -35,6 +35,7 @@ from . import prices as prices_mod
 from . import schema as schema_mod
 from . import sources as sources_mod
 from . import ttl as ttl_mod
+from .actions import playbook_deps
 from .errors import DemoError, ValidationError
 from .model import Environment, load_component, load_environment, resolve_env_path, suggestion_problems
 from .runner import Session, show_graph
@@ -704,6 +705,18 @@ def component_validate(folder: Path) -> None:
         f"{count(len(definition.secrets), 'secret')}, {count(len(definition.permissions), 'AWS action')}",
         highlight=False,
     )
+    for stage in definition.stages.values():
+        if stage.kind != "ansible":
+            continue
+        playbook = definition.path / stage.spec["playbook"]
+        try:
+            playbook_deps.uses(playbook)
+        except playbook_deps.Unresolved as exc:
+            console.print(
+                f"[yellow]![/yellow] {escape(stage.name)}: {escape(str(exc))}. Its resume hash covers all of "
+                f"{escape(playbook.parent.name)}/, so editing anything there re-runs it",
+                highlight=False,
+            )
 
 
 @component.command()

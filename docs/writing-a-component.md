@@ -49,8 +49,10 @@ webserver/
 ```
 
 The names inside are yours; `component.yaml` points at them. Keep each
-stage's code in its own folder where you can: a stage re-runs when anything
-in its folder changes (see [When a stage runs again](#when-a-stage-runs-again)).
+module and script in its own folder: such a stage re-runs when anything in
+its folder changes. Playbooks can share a folder, since a playbook stage
+re-runs only when something it uses changes (see
+[When a stage runs again](#when-a-stage-runs-again)).
 
 A component outside `components/` is used through a `source:` in the
 environment file (see [Trying it out](#trying-it-out)). Its folder can be
@@ -478,12 +480,33 @@ same. A stage's hash covers:
   upstream output that changes re-runs it, and then whatever uses its outputs;
 - for `terraform`, the module folder and the image catalog, plus the
   component's `terraform_vars`;
-- for `ansible`, the playbook's folder (roles included) and `requirements.yml`;
+- for `ansible`, what the playbook uses, and `requirements.yml` (below);
 - for `script`, the script's folder and every input, since `SUSE_DEMO_INPUTS`
   carries them all.
 
-So a playbook that shares a folder with others re-runs when any of them
-changes. Give a playbook that runs for a long time a folder of its own.
+A playbook stage reads its playbook to find what it uses:
+
+- the playbook, and the playbooks, task files and vars files it imports or
+  includes, followed in turn;
+- each role it names, in `roles:`, `include_role`, `import_role` or a role's
+  `meta/main.yml` dependencies, as the role's whole folder, and the roles
+  that role names;
+- files named in `template`, `copy` and `lookup('file', ...)`;
+- the folders Ansible reads by itself beside a playbook: `group_vars`,
+  `host_vars`, `library`, `module_utils`, `files`, `templates`, `collections`
+  and any `*_plugins`.
+
+So editing one role re-runs only the stages whose playbooks use it, and
+editing a teardown playbook re-runs nothing on `up`.
+
+Name roles and files literally. When a role name or a path outside a role is
+templated (`"{{ which }}"`), or names something that is not there, the stage
+cannot tell what it uses and hashes the playbook's whole folder instead, as
+`suse-demo component validate` points out. That is safe, only slower: a
+change anywhere in the folder re-runs it. Inside a role, a templated path
+such as `"{{ ansible_os_family }}.yml"` is fine, because the role's folder
+is hashed whole. A file read through a variable (`lookup('file', some_var)`)
+is not followed; keep those for generated files in `demo_work_dir`.
 
 ## Trying it out
 
@@ -519,7 +542,7 @@ suse-demo sweep -e webex                       # anything left tagged demo:env=w
 
 `suse-demo component validate` checks what one folder can show: the schema, each
 `after:` against real stages, and that every module, playbook and script
-exists. `validate` with an environment adds the inputs, every reference and
+exists. It also names any playbook hashed by its whole folder. `validate` with an environment adds the inputs, every reference and
 the graph across components.
 
 When a stage fails, its log is in `.build/<env>/logs/<component>.<stage>.log`,

@@ -854,7 +854,14 @@ Built as planned, in `src/suse_demo/`, with these differences and additions:
   plugin cache in `~/.cache/suse-demo/plugins`.
 - **Resume** compares a hash of each stage's resolved action, its code, and
   the inputs it sees; a stage also re-runs when anything upstream of it ran in
-  the same run.
+  the same run. A playbook's code is what it uses: the playbook, what it
+  imports and includes, and the roles it names, each role as its whole
+  folder (`actions/playbook_deps.py`). Anything it cannot pin down, such as a
+  templated role name, makes it hash the playbook's whole folder instead,
+  since hashing too much costs a needless re-run while hashing too little
+  would skip changed code. A stage done before playbooks were hashed this
+  way stored the whole-folder hash; that still counts as current and is
+  replaced, so upgrading re-runs nothing.
 - **Locking** is an S3 object written with `If-None-Match: *` (a lock file
   with the local backend). `suse-demo unlock` clears one left by a run that died.
 - **Two more commands**: `suse-demo inputs` shows a component's inputs as the
@@ -1307,12 +1314,6 @@ stay CLI-only; the dashboard names them.
 
 ## Future work and open questions
 
-- **Finer stage hashes for playbooks.** An ansible stage hashes the whole
-  folder its playbook is in, roles included, so editing one role re-runs
-  every stage whose playbook shares that folder (a change to the
-  `mlm-clients` role re-runs MLM setup). Hashing only what a playbook uses
-  would avoid that; it matters more once components are versioned and
-  updated in place.
 - **How long to wait for a sync.** A full product set can take far longer
   than the `synced` stage's 6-hour limit. Whether that limit should be an
   input, or a timed-out wait should be resumed by hand, is still open; the

@@ -213,17 +213,23 @@ class Session:
     def resolve(self, config: ComponentConfig, value: Any) -> Any:
         return refs.resolve(value, self.context(config))
 
-    def stage_hash(self, stage: Stage, resolved: Any, run: StageRun) -> str:
-        content = {
-            "terraform": lambda: terraform_action.content_hash(run),
-            "ansible": lambda: ansible_action.content_hash(run),
-            "script": lambda: script_action.content_hash(run),
-            "http": lambda: "",
+    def stage_hashes(self, stage: Stage, resolved: Any, run: StageRun) -> list[str]:
+        """The stage's hash, then any older ways of hashing the same stage that a
+        done stage may have stored and that still count as current (see
+        ansible_action.content_hashes)."""
+        contents = {
+            "terraform": lambda: [terraform_action.content_hash(run)],
+            "ansible": lambda: ansible_action.content_hashes(run),
+            "script": lambda: [script_action.content_hash(run)],
+            "http": lambda: [""],
         }[stage.kind]()
         # Scripts read every input through SUSE_DEMO_INPUTS, so any input change re-runs them.
         extra = {"terraform": run.config.terraform_vars, "script": run.config.inputs}.get(stage.kind, {})
-        payload = json.dumps({"kind": stage.kind, "spec": resolved, "extra": extra, "content": content}, sort_keys=True, default=str)
-        return hashlib.sha256(payload.encode()).hexdigest()
+        hashes = []
+        for content in contents:
+            payload = json.dumps({"kind": stage.kind, "spec": resolved, "extra": extra, "content": content}, sort_keys=True, default=str)
+            hashes.append(hashlib.sha256(payload.encode()).hexdigest())
+        return hashes
 
     # --- Running one stage ---
 
@@ -320,10 +326,12 @@ class Up:
                     s.set_status(stage_id, state="skipped", finished=_now())
                     return "skipped"
                 resolved = s.resolve(config, stage.spec)
-                digest = s.stage_hash(stage, resolved, run)
+                digest, *older = s.stage_hashes(stage, resolved, run)
                 previous = s.stage_status(stage_id)
                 upstream_ran = bool(self.graph.deps[stage_id] & self.ran)
-                if previous.get("state") == "done" and previous.get("hash") == digest and not upstream_ran:
+                if previous.get("state") == "done" and previous.get("hash") in (digest, *older) and not upstream_ran:
+                    if previous.get("hash") != digest:
+                        s.set_status(stage_id, hash=digest)  # stored the older way: kept current, stored the new way
                     return "current"
                 self.started[stage_id] = time.monotonic()
                 s.say(f"[cyan]▶[/cyan] {stage_id:<24} {stage.description or stage.kind}")

@@ -68,7 +68,10 @@ README lists every command, so docs changes are tested too.
   the wheel that git does not track.
 - A stage's resume hash covers its code, so editing a bundled component makes
   existing environments re-run that stage, and those downstream of it, on the
-  next `up`. Keep component edits idempotent.
+  next `up`. Keep component edits idempotent. A playbook stage hashes only the
+  files and roles its playbook uses, so name roles and task files literally;
+  `tests/unit/test_playbook_deps.py` fails if a bundled playbook falls back to
+  hashing its whole folder.
 - Some names keep the tool's old name `demo` on purpose, because they are
   written into AWS and into state: the tags `demo:env` and `demo:component`,
   the Kubernetes label `demo/component`, the `app/demo.<env>` user-agent ids,

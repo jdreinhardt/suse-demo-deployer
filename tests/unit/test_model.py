@@ -290,3 +290,19 @@ def test_component_validate_names_a_missing_suggestions_file(workspace):
     shutil.copytree(REPO / "components" / "mlm", copy)
     (copy / "products.yaml").unlink()
     assert "suggestions file 'products.yaml' not found" in demo("component", "validate", str(copy), expect=1).output
+
+
+def test_component_validate_says_when_a_playbook_is_hashed_by_its_folder(workspace):
+    import shutil
+
+    from driver import demo
+
+    REPO = Path(__file__).resolve().parents[2]
+    assert "resume hash" not in demo("component", "validate", str(REPO / "components" / "mlm")).output
+    copy = workspace.root / "mlm"
+    shutil.copytree(REPO / "components" / "mlm", copy)
+    playbook = copy / "ansible" / "mlm-clients.yml"
+    playbook.write_text(playbook.read_text().replace("role: mlm-clients", 'role: "{{ which }}"'))
+    shown = " ".join(demo("component", "validate", str(copy)).output.split())
+    assert "! register: mlm-clients.yml names a templated role" in shown, shown
+    assert "covers all of ansible/" in shown

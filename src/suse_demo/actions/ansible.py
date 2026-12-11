@@ -27,7 +27,7 @@ import yaml
 
 from .. import paths, proc
 from ..errors import DemoError
-from . import StageRun, tree_hash, write_private
+from . import StageRun, paths_hash, playbook_deps, tree_hash, write_private
 
 _collections_checked = False
 _collections_lock = threading.Lock()
@@ -128,14 +128,28 @@ def _collections_env(base_env: dict[str, str], first: Path | None = None) -> str
     return ":".join(parts)
 
 
-def content_hash(run: StageRun) -> str:
-    """The playbook's folder, plus the component's requirements.yml when it has one,
-    so a changed collection version runs the stage again."""
-    folder = tree_hash((run.component_dir / run.stage.spec["playbook"]).parent)
+def content_hashes(run: StageRun) -> list[str]:
+    """The stage's code: what its playbook uses (playbook_deps), plus the
+    component's requirements.yml when it has one, so a changed collection
+    version runs the stage again. Then the hash of the whole folder, which
+    stages done before the playbook was read this way have stored: it still
+    counts as current, so upgrading re-runs nothing. When the playbook cannot
+    be read that way, the folder hash is the only one."""
+    playbook = run.component_dir / run.stage.spec["playbook"]
+    folder = _with_requirements(run, tree_hash(playbook.parent))
+    try:
+        used = playbook_deps.uses(playbook)
+    except playbook_deps.Unresolved as exc:
+        run.log.write(f"The resume hash covers all of {playbook.parent.name}/, not only what the playbook uses: {exc}\n")
+        return [folder]
+    return [_with_requirements(run, paths_hash(run.component_dir, used)), folder]
+
+
+def _with_requirements(run: StageRun, digest: str) -> str:
     requirements = run.config.definition.requirements
     if requirements is None:
-        return folder
-    return hashlib.sha256(folder.encode() + requirements.read_bytes()).hexdigest()
+        return digest
+    return hashlib.sha256(digest.encode() + requirements.read_bytes()).hexdigest()
 
 
 def run_playbook(run: StageRun, spec: dict) -> None:

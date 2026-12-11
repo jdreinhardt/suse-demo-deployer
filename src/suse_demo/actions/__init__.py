@@ -81,6 +81,18 @@ def tree_hash(*roots: Path) -> str:
     return digest.hexdigest()
 
 
+def paths_hash(base: Path, roots: list[Path]) -> str:
+    """Content hash of some files and folders, each named relative to base,
+    so moving a file changes it as editing one does."""
+    digest = hashlib.sha256()
+    base = base.resolve()
+    for root in roots:
+        for path in [root] if root.is_file() else tree_files(root):
+            digest.update(os.path.relpath(path, base).encode() + b"\0")
+            digest.update(path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
 def write_private(path: Path, content: str) -> None:
     """Writes a file only its owner can read, never briefly readable by others."""
     path.parent.mkdir(parents=True, exist_ok=True)

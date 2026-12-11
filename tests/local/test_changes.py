@@ -49,6 +49,45 @@ def test_a_playbook_change_reruns_its_stage(deployed):
     assert up(deployed).ran() == ["toy-app.configure"]
 
 
+def add_role(project, name: str) -> None:
+    tasks = project.root / "src" / "toy-app" / "ansible" / "roles" / name / "tasks" / "main.yml"
+    tasks.parent.mkdir(parents=True)
+    tasks.write_text(f"- name: Say {name}\n  ansible.builtin.debug:\n    msg: {name}\n")
+
+
+def test_a_role_only_another_playbook_uses_changes_nothing(deployed):
+    # The stage hashes what its playbook uses, not the whole ansible/ folder.
+    add_role(deployed, "other")
+    (deployed.root / "src" / "toy-app" / "ansible" / "other.yml").write_text("- hosts: all\n  roles: [other]\n")
+    assert up(deployed).ran() == []
+    deployed.edit("toy-app/ansible/roles/other/tasks/main.yml", lambda t: t + "# edited\n")
+    assert up(deployed).ran() == []
+
+
+def test_a_role_the_playbook_uses_reruns_its_stage(deployed):
+    add_role(deployed, "greet")
+    deployed.edit("toy-app/ansible/site.yml", lambda t: t.replace("  gather_facts: false\n", "  gather_facts: false\n  roles: [greet]\n"))
+    assert up(deployed).ran() == ["toy-app.configure"]
+    deployed.edit("toy-app/ansible/roles/greet/tasks/main.yml", lambda t: t + "# edited\n")
+    assert up(deployed).ran() == ["toy-app.configure"]
+
+
+def test_a_stage_hashed_the_old_way_stays_current(project, monkeypatch):
+    # Stages done before playbooks were hashed by what they use stored the
+    # hash of the whole folder. That still counts, and is replaced.
+    from suse_demo.actions import ansible as ansible_action
+
+    hashes = ansible_action.content_hashes
+    monkeypatch.setattr(ansible_action, "content_hashes", lambda run: hashes(run)[-1:])
+    project.env()
+    project.trusted_up()
+    old = project.status()["toy-app.configure"]["hash"]
+    monkeypatch.setattr(ansible_action, "content_hashes", hashes)
+    assert up(project).ran() == []
+    assert project.status()["toy-app.configure"]["hash"] != old
+    assert up(project).ran() == []
+
+
 def test_a_module_change_reruns_its_stage_and_what_follows(deployed):
     deployed.edit("toy-net/terraform/main.tf", lambda t: t + "# edited\n")
     assert up(deployed).ran() == ["toy-net.vpc", "toy-app.prepare", "toy-app.configure"]
