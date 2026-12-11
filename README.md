@@ -477,6 +477,12 @@ stops at the first with a problem.
   entry, such as an MLM client, can be several at once, numbered after a name
   or the image. With AWS credentials it offers regions, key pairs, buckets
   and your public address; without them, every field is plain text.
+- **Lifetime.** The network and state step sets the environment's `ttl:`
+  (see [Give an environment a lifetime](#give-an-environment-a-lifetime)):
+  how long it runs after `up`, and whether a build in AWS or
+  `suse-demo ttl down` destroys it. It is checked as `validate` checks it,
+  and written in the short form (`ttl: 8h`) when the teardown is the one
+  the state backend implies.
 - **Secrets** go in the file as references (`env:`, `op://`, `file:`), never
   values. Without a password manager, paste the value itself into the secrets
   step: it is hidden, and on Write it is kept in a file of its own under

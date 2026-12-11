@@ -79,6 +79,16 @@ def test_a_new_top_level_key_is_a_new_section(example):
     assert edited.text.endswith("\n\nttl: 8h\n")
 
 
+def test_a_new_top_level_key_follows_the_one_before_it_in_the_target(example):
+    edited = EnvFile.load(example)
+    data = edited.data
+    order = ["name", "aws", "state", "tags", "ttl", "network", "secrets", "components"]
+    edited.update({key: ("8h" if key == "ttl" else data[key]) for key in order})
+    removed, added = changed(example, edited)
+    assert removed == [] and sorted(added) == ["", "ttl: 8h"]
+    assert "  Owner: you\n\nttl: 8h\n\n# ttl: 8h" in edited.text  # after tags, above the hint
+
+
 def test_replacing_a_block_keeps_the_lines_around_it(example):
     edited = EnvFile.load(example)
     edited.set(("state",), {"backend": "local"})

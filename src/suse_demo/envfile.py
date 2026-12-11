@@ -109,6 +109,7 @@ class EnvFile:
     def __init__(self, text: str, path: Path | None = None):
         self.path = path
         self.text = text
+        self._order: list[str] = []  # update's top-level keys, in the order wanted
         self._yaml = YAML()
         self._yaml.preserve_quotes = True
         sequence = re.search(r"^( *)\S[^\n]*:\s*\n\1( *)- ", text, re.M)
@@ -169,8 +170,10 @@ class EnvFile:
             self.update(target)
 
     def update(self, target: dict) -> None:
-        """Edits the text until it parses to target, one entry at a time."""
+        """Edits the text until it parses to target, one entry at a time. A new
+        top-level key goes after the one before it in target, not at the end."""
         target = copy.deepcopy(target)
+        self._order = list(target)
         while (change := self._first_change(self.tree, target, ())) is not None:
             kind, path, value = change
             before = self.text
@@ -287,15 +290,28 @@ class EnvFile:
                 # After the parent's last line, so commented-out hints in it stay above.
                 _, end = self._entry_range(parent_path)
             else:
-                end = len(self.lines)
-                while end > 0 and not self.lines[end - 1].strip():
-                    end -= 1
+                end = self._after_previous(parent, key)
+                if end is None:
+                    end = len(self.lines)
+                    while end > 0 and not self.lines[end - 1].strip():
+                        end -= 1
             new = self._render(key, value, column)
             if not parent_path:
                 new = ["\n", *new]  # top-level sections are separated by a blank line
             self._splice(end, end, new)
         else:  # an empty file
             self._splice(len(self.lines), len(self.lines), self._render(key, value, 0))
+
+    def _after_previous(self, top: CommentedMap, key: str) -> int | None:
+        """Where a new top-level key goes: just after the entry of the key
+        before it in update's target that the file already has. None when it
+        has none of them, or the key is not in the target."""
+        if key not in self._order:
+            return None
+        for previous in reversed(self._order[: self._order.index(key)]):
+            if previous in top:
+                return self._entry_range((previous,))[1]
+        return None
 
     # --- Writing ----------------------------------------------------------------
 

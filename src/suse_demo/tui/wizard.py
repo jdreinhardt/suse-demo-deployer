@@ -35,7 +35,7 @@ from .. import checks, forms, lookups, paths, schema, sources
 from .. import secrets as secrets_mod
 from ..envfile import EnvFile
 from ..errors import DemoError, ValidationError
-from ..model import Component, load_catalog, load_component, load_environment
+from ..model import Component, load_catalog, load_component, load_environment, ttl_setting
 from ..operations import ICONS
 from . import bridge
 from .fields import Form, KeyValues
@@ -141,6 +141,7 @@ class Wizard(Screen[Path | None]):
         self.chosen: list[str] = []
         self.forms: dict[str, list[forms.Field]] = {}
         self.steps: list[str] = ["basics", "network", "components", "secrets", "review"]
+        self.backend_shown = (self.raw.get("state") or {}).get("backend", "s3")  # so a change of it can reset the TTL teardown
         self.step = 0
         self.preview = ""
         self.order: list[str] = []  # components in the order the list shows them
@@ -182,6 +183,8 @@ class Wizard(Screen[Path | None]):
         aws = self.raw.get("aws") or {}
         network = self.raw.get("network") or {}
         state = self.raw.get("state") or {}
+        ttl = self.raw.get("ttl")
+        ttl_entry = {} if ttl is None else {"after": ttl} if isinstance(ttl, str) else dict(ttl)
         yield Header()
         with Horizontal(id="wizard-body"):
             yield OptionList(id="step-nav", compact=True)
@@ -235,6 +238,28 @@ class Wizard(Screen[Path | None]):
                             yield Label("[b]State bucket[/b]  [dim]created, versioned and private, on first up[/dim]")
                             yield Input((state.get("config") or {}).get("bucket", ""), id="bucket", compact=True)
                             yield Static("", id="bucket-hint", classes="hint")
+                        with Vertical(classes="field"):
+                            yield Label("[b]Lifetime (TTL)[/b]  [dim]blank for no limit[/dim]")
+                            yield Static(
+                                "How long it runs after up before it is destroyed: 30m, 8h, 2d or 1d12h. "
+                                "'suse-demo ttl extend' gives it longer.",
+                                classes="description",
+                            )
+                            yield Input(str(ttl_entry.get("after", "")), id="ttl", placeholder="no limit", compact=True)
+                        with Vertical(classes="field", id="ttl-teardown-field"):
+                            yield Label("[b]TTL teardown[/b]  [dim]who destroys it at expiry[/dim]")
+                            yield Static(
+                                "aws: a build in your account runs down by itself, with nobody at a laptop; it needs s3 state. "
+                                "local: 'suse-demo ttl down' does it, run by you or a scheduler of your own.",
+                                classes="description",
+                            )
+                            yield Select(
+                                [("aws", "aws"), ("local", "local")],
+                                value=ttl_entry.get("teardown") or self._default_teardown(state.get("backend", "s3")),
+                                allow_blank=False,
+                                id="ttl-teardown",
+                                compact=True,
+                            )
                         yield Label("", id="network-error", classes="error")
                     with VerticalScroll(id="step-components"):
                         yield Static("Tick what to deploy. What a component needs is ticked with it.", classes="description")
@@ -296,6 +321,7 @@ class Wizard(Screen[Path | None]):
         self.lookup_profiles()
         self.lookup_region_things(self.query_one("#profile", Input).value or None, self.query_one("#region", Input).value)
         self._bucket_visible()
+        self._ttl_visible()
 
     def _option_prompt(self, name: str) -> str:
         entry = (self.raw.get("components") or {}).get(name) or {}
@@ -408,10 +434,21 @@ class Wizard(Screen[Path | None]):
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.select.id == "backend":
             self._bucket_visible()
+            if event.value != self.backend_shown:  # a change, not the select settling on the file's own
+                self.backend_shown = event.value
+                # Teardown follows the backend: a build in AWS cannot read state kept here.
+                self.query_one("#ttl-teardown", Select).value = self._default_teardown(str(event.value))
 
     def _bucket_visible(self) -> None:
         shown = self.query_one("#backend", Select).value == "s3"
         self.query_one("#bucket-field").display = shown
+
+    def _ttl_visible(self) -> None:
+        self.query_one("#ttl-teardown-field").display = bool(self.query_one("#ttl", Input).value.strip())
+
+    @staticmethod
+    def _default_teardown(backend: str) -> str:
+        return "aws" if backend == "s3" else "local"
 
     def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged) -> None:
         selection = event.selection_list
@@ -580,6 +617,7 @@ class Wizard(Screen[Path | None]):
         bucket = self.query_one("#bucket", Input).value.strip()
         if backend == "s3" and not bucket:
             problems.append("state bucket: needed for the s3 backend")
+        ttl = self._ttl_value(str(backend), problems)
         self.query_one("#network-error", Label).update(escape("\n".join(problems)))
         if problems:
             return False
@@ -593,7 +631,31 @@ class Wizard(Screen[Path | None]):
             self.raw["state"] = {**old, "backend": "s3", "config": config}
         else:
             self.raw["state"] = {"backend": "local"}
+        if ttl is None:
+            self.raw.pop("ttl", None)
+        else:
+            self.raw["ttl"] = ttl
         return True
+
+    def _ttl_value(self, backend: str, problems: list[str]) -> str | dict | None:
+        """The ttl key to write, checked as validate checks it: the short form
+        when the teardown is the backend's default, and the file's own form
+        when it says the same thing, so an edit leaves it alone."""
+        after = self.query_one("#ttl", Input).value.strip()
+        if not after:
+            return None
+        teardown = str(self.query_one("#ttl-teardown", Select).value)
+        value: str | dict = after if teardown == self._default_teardown(backend) else {"after": after, "teardown": teardown}
+        found: list[str] = []
+        if ttl_setting({"ttl": value, "state": {"backend": backend}}, found) is None:
+            problems.extend(found)
+            return None
+        old = self.raw.get("ttl")
+        if old is not None and ttl_setting({"ttl": old, "state": {"backend": backend}}, []) == ttl_setting(
+            {"ttl": value, "state": {"backend": backend}}, []
+        ):
+            return old
+        return value
 
     def _collect_components(self) -> bool:
         chosen = list(self.query_one("#component-list", SelectionList).selected)
@@ -719,7 +781,9 @@ class Wizard(Screen[Path | None]):
         return secrets_mod.file_ref(self.raw.get("name") or "env", secret)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        if event.input.id == "ext-source":  # only a remote archive needs its checksum
+        if event.input.id == "ttl":
+            self._ttl_visible()
+        elif event.input.id == "ext-source":  # only a remote archive needs its checksum
             self.query_one("#ext-sha256").display = event.value.strip().startswith(("https://", "http://"))
         elif event.input.id == "keypair":
             key = self.query_one("#private_key", Input)
@@ -783,7 +847,7 @@ class Wizard(Screen[Path | None]):
 
     def target(self) -> dict:
         """The file's data in the order a person would write it."""
-        order = ["name", "aws", "state", "tags", "network", "secrets", "components"]
+        order = ["name", "aws", "state", "tags", "ttl", "network", "secrets", "components"]
         data = {k: self.raw[k] for k in order if k in self.raw}
         data.update({k: v for k, v in self.raw.items() if k not in data})
         return data

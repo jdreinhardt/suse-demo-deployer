@@ -103,7 +103,7 @@ class TtlSetting:
 TEARDOWNS = ("aws", "local")
 
 
-def _ttl_setting(raw: dict, problems: list[str]) -> TtlSetting | None:
+def ttl_setting(raw: dict, problems: list[str]) -> TtlSetting | None:
     """The ttl key in either form (8h, or {after: 8h, teardown: local}), with
     teardown defaulting from the state backend: a build in AWS cannot read
     state kept on a laptop."""
@@ -520,7 +520,7 @@ def load_environment(
             if secret not in raw["secrets"]:
                 problems.append(f"components.{name}: needs secret {secret!r}; add it under secrets: as env:NAME, op://... or file:path")
 
-    ttl = _ttl_setting(raw, problems)
+    ttl = ttl_setting(raw, problems)
     schema.check_or_raise(problems)
     env = Environment(
         file=path,

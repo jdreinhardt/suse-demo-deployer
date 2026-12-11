@@ -662,3 +662,85 @@ async def test_an_external_component_is_added_by_its_source(workspace):
     assert data["components"]["extra"] == {"source": "path:../src/extra", "size": 3}
     env = load_environment(Path("envs/ext.yaml"), check=True)
     assert env.components["extra"].definition.description == "An extra, from elsewhere"
+
+
+async def edit_ttl(file: Path, ttl: str, teardown: str | None = None, backend: str | None = None) -> tuple[DemoApp, list[str]]:
+    """Opens the wizard on file, sets the network step's TTL fields, and writes
+    if every step passes. Returns the app and the network step's problems."""
+    app = wizard_app(env_name=str(file))
+    async with app.run_test(size=(160, 70)) as pilot:
+        wizard = app.screen
+        assert await next_step(pilot) == "network"
+        if backend:
+            wizard.query_one("#backend", Select).value = backend
+            await pilot.pause()
+        await fill(pilot, ttl=ttl)
+        if teardown:
+            wizard.query_one("#ttl-teardown", Select).value = teardown
+            await pilot.pause()
+        if await next_step(pilot) == "network":
+            return app, problems(wizard)
+        await to_review(pilot)
+        await press(pilot, "write")
+    return app, []
+
+
+def example(tmp: str = "envs/example.yaml", ttl: str | None = None) -> Path:
+    path = Path(tmp)
+    text = (REPO / "envs" / "example.yaml").read_text()
+    if ttl:
+        text = text.replace("# ttl: 8h ", f"ttl: {ttl}  #", 1)
+    path.write_text(text)
+    return path
+
+
+async def test_a_ttl_is_written_in_its_short_form_with_the_default_teardown(workspace):
+    file = example()
+    await edit_ttl(file, "8h")
+    assert yaml.safe_load(file.read_text())["ttl"] == "8h"
+    assert load_environment(file, check=False).ttl.teardown == "aws"
+    await edit_ttl(file, "2d", teardown="local")
+    assert yaml.safe_load(file.read_text())["ttl"] == {"after": "2d", "teardown": "local"}
+    await edit_ttl(file, "")
+    assert "ttl" not in yaml.safe_load(file.read_text())
+
+
+async def test_local_state_takes_a_local_teardown(workspace):
+    file = example()
+    await edit_ttl(file, "8h", backend="local")  # the teardown follows the backend
+    data = yaml.safe_load(file.read_text())
+    assert data["ttl"] == "8h" and data["state"] == {"backend": "local"}
+    assert load_environment(file, check=False).ttl.teardown == "local"
+
+
+async def test_a_ttl_is_checked_as_validate_checks_it(workspace):
+    file = example()
+    before = file.read_text()
+    _, found = await edit_ttl(file, "8 hours")
+    assert any("'8 hours' is not a duration" in p for p in found)
+    _, found = await edit_ttl(file, "8h", teardown="aws", backend="local")
+    assert any("aws needs the s3 state backend" in p for p in found)
+    assert file.read_text() == before
+
+
+async def test_an_unchanged_ttl_is_left_as_written(workspace):
+    file = example(ttl="{ after: 8h, teardown: aws }")  # says what 8h alone would
+    before = file.read_text()
+    app = wizard_app(env_name=str(file))
+    async with app.run_test(size=(160, 70)) as pilot:
+        wizard = app.screen
+        assert wizard.query_one("#ttl", Input).value == "8h"
+        assert wizard.query_one("#ttl-teardown", Select).value == "aws"
+        assert wizard.query_one("#ttl-teardown-field").display
+        await to_review(pilot)
+        await press(pilot, "write")
+    assert file.read_text() == before
+
+
+async def test_the_teardown_choice_shows_only_with_a_ttl(workspace):
+    app = wizard_app(new_name="fresh")
+    async with app.run_test(size=(160, 70)) as pilot:
+        wizard = app.screen
+        assert not wizard.query_one("#ttl-teardown-field").display
+        await fill(pilot, ttl="4h")
+        assert wizard.query_one("#ttl-teardown-field").display
