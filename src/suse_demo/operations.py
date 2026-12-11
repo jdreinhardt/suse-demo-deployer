@@ -775,27 +775,69 @@ def _file_digest(env: Environment) -> str:
         return ""
 
 
+def _code_digests(env: Environment) -> dict[str, str]:
+    """Each switched-on component's code, as the digest its lock entry keeps."""
+    digests = {}
+    for name in env.enabled():
+        try:
+            digests[name] = env.components[name].source.content_hash
+        except (KeyError, OSError):
+            continue
+    return digests
+
+
+def _prices_digest(table: dict) -> str:
+    return hashlib.sha256(json.dumps(table.get("sections") or {}, sort_keys=True).encode()).hexdigest()
+
+
 def save_estimate(env: Environment, report: CostReport) -> None:
     """Keeps the estimate in .build/<env>/estimate.json, with when it was made
-    and a digest of the file it was made from, so a change shows it is old."""
-    data = {"saved": ttl_mod.now().isoformat(timespec="seconds"), "file_sha256": _file_digest(env), **report.to_dict()}
+    and digests of what it was made from (the file, each component's code and
+    the price table), so a change to any of them shows it is old."""
+    data = {
+        "saved": ttl_mod.now().isoformat(timespec="seconds"),
+        "file_sha256": _file_digest(env),
+        "code": _code_digests(env),
+        "prices_sha256": _prices_digest(report.table),
+        **report.to_dict(),
+    }
     env.paths.ensure(env.paths.root)
     with tempfile.NamedTemporaryFile("w", dir=env.paths.root, delete=False, suffix=".tmp") as handle:
         json.dump(data, handle, indent=2)
     os.replace(handle.name, env.paths.estimate)
 
 
-def saved_estimate(env: Environment) -> dict | None:
-    """The last saved estimate, with stale set when the file has changed since.
-    None when there is none, or it does not read."""
+def saved_estimate(env: Environment, table: dict | None = None) -> dict | None:
+    """The last saved estimate, with stale listing what has changed since it
+    was made: "the file", a component's "<name>'s code", "the prices". Empty
+    when nothing has. table is the price table plan would use now (read when
+    not given). None when there is no estimate, or it does not read."""
     try:
         data = json.loads(env.paths.estimate.read_text())
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or "hourly" not in data:
         return None
-    data["stale"] = data.get("file_sha256") != _file_digest(env)
+    stale = []
+    if data.get("file_sha256") != _file_digest(env):
+        stale.append("the file")
+    if isinstance(data.get("code"), dict):  # estimates from before it was kept say nothing on code
+        now = _code_digests(env)
+        stale += [f"{name}'s code" for name in sorted(now) if name in data["code"] and data["code"][name] != now[name]]
+    if data.get("prices_sha256"):
+        if _prices_digest(prices_mod.load() if table is None else table) != data["prices_sha256"]:
+            stale.append("the prices")
+    data["stale"] = stale
     return data
+
+
+def stale_text(data: dict) -> str:
+    """What has changed since a saved estimate: "the file and the prices have changed since"."""
+    stale = list(data.get("stale") or [])
+    if not stale:
+        return ""
+    what = stale[0] if len(stale) == 1 else f"{', '.join(stale[:-1])} and {stale[-1]}"
+    return f"{what} {'has' if len(stale) == 1 else 'have'} changed since"
 
 
 def estimate_age(data: dict) -> str:
@@ -926,6 +968,11 @@ class EnvRow:
         return self.lock is None or self.lock_alive is False
 
     @property
+    def not_deployed(self) -> bool:
+        """No stage has run, so it costs nothing. False when that is unknown."""
+        return not_deployed(self.stages)
+
+    @property
     def status(self) -> str:
         """One word or so for the whole environment, from its stages."""
         if not self.stages:
@@ -955,6 +1002,12 @@ def overall(states: list[str]) -> str:
     if finished and finished == len(states):
         return "up"
     return f"partly up ({finished} of {len(states)} stages)" if finished else "not deployed"
+
+
+def not_deployed(stages: list[StageRow]) -> bool:
+    """Every stage is still pending: nothing is up, so nothing costs. False
+    for no stages, or ones whose progress is unknown."""
+    return bool(stages) and all(stage.state == "pending" for stage in stages)
 
 
 RUN_DIED = "stopped (run died)"
@@ -994,6 +1047,7 @@ def lock_text(row: EnvRow) -> Text:
 def env_rows(folder: Path, console: Console) -> list[EnvRow]:
     """suse-demo list's rows: each environment file in folder with its progress."""
     rows = []
+    table = prices_mod.load()  # once, for every saved estimate
     for file in sorted(folder.glob("*.yaml")):
         try:
             env = load_environment(file, check=False)
@@ -1001,7 +1055,7 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
             rows.append(EnvRow("?", file, error=str(exc).splitlines()[0][:60]))
             continue
         row = EnvRow(env.name, file, env.region, ", ".join(env.enabled()), ttl_setting=env.ttl.after if env.ttl else "")
-        row.estimate = saved_estimate(env)
+        row.estimate = saved_estimate(env, table)
         try:
             with Session(env, console) as session:
                 session.load_status()
@@ -1052,16 +1106,20 @@ def ttl_text(row: EnvRow) -> Text:
 
 def cost_text(row: EnvRow) -> Text:
     """The cost column of suse-demo list and the TUI's home: plan's last
-    estimate per hour, dim with a * when the file has changed since."""
+    estimate per hour; dim when the environment is not deployed, so costs
+    nothing yet, and with a * when what it was made from has changed."""
     if row.estimate is None:
         return Text("")
     text = f"{costs.money(float(row.estimate.get('hourly') or 0))}/h"
     if not row.estimate.get("ok", True):
         text += "?"
-    return Text(f"{text}*", style="dim") if row.estimate.get("stale") else Text(text)
+    if row.estimate.get("stale"):
+        text += "*"
+    return Text(text, style="dim" if row.not_deployed else "")
 
 
-STALE_NOTE = "* the file has changed since this estimate: plan --costs makes a new one."
+STALE_NOTE = "* the file, a component's code or the prices have changed since this estimate: plan --costs makes a new one."
+UNDEPLOYED_NOTE = "est. cost is dim for an environment that is not deployed: it is what it would cost."
 
 
 def ttl_summary(env: Environment, record: ttl_mod.Record | None) -> str | None:

@@ -388,11 +388,22 @@ async def test_estimate_fills_the_costs_tab_and_is_kept(project):
     assert (project.root / ".build" / "t1" / "estimate.json").exists()
     assert costs.money(0) in shown
 
+    assert "not deployed, so this is what it would cost" in shown
+
     app = dashboard()  # a new visit shows the saved one at once
     async with app.run_test(size=(160, 50)) as pilot:
         screen = app.screen
         await until(pilot, lambda: screen.env is not None)
         assert "Estimated just now" in shown_text(screen.query_one("#costs"))
+
+    app = DemoApp(start="home", envs=Path("envs"))  # home says what it would cost once deployed
+    async with app.run_test(size=(160, 50)) as pilot:
+        home = app.screen
+        await until(pilot, lambda: home.rows)
+        detail = shown_text(home.query_one("#env-stages"))
+        cell = home.query_one("#envs", DataTable).get_row_at(0)[6]  # est. cost
+    assert "Would cost $0.0000 an hour" in detail and "once deployed" in detail
+    assert str(cell) == "$0.0000/h" and cell.style == "dim"
 
 
 async def test_keys_lists_each_screen_s_shortcuts(project):

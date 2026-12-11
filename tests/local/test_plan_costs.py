@@ -9,7 +9,7 @@ import json
 from builders import script_component
 from price_files import EC2_ROWS, price_file
 
-from suse_demo import prices
+from suse_demo import model, operations, prices
 
 DB_MODULE = """
 variable "vpc_id" {
@@ -173,8 +173,42 @@ def test_the_whole_environment_s_estimate_is_saved_and_listed(project):
     project.demo("plan", "-e", "t1", "--costs")
     data = json.loads(saved.read_text())
     assert data["ok"] is True and data["hourly"] == 0 and data["saved"] and data["file_sha256"]
+    assert set(data["code"]) == {"toy-net", "toy-db"} and data["prices_sha256"]
     out = project.demo("list").output
-    assert "est. cost" in out and "$0.0000/h" in out and "file has changed" not in out
+    assert "est. cost" in out and "$0.0000/h" in out and "$0.0000/h*" not in out and "changed since" not in out
+    assert "it is what it would cost" in out  # not deployed, so the cost is dim and explained
     path.write_text(path.read_text() + "\n# changed\n")
     out = project.demo("list").output
-    assert "$0.0000/h*" in out and "file has changed since this estimate" in out
+    assert "$0.0000/h*" in out and "a component's code or the prices have changed since this estimate" in out
+
+
+def test_a_saved_estimate_says_what_has_changed_since(project):
+    downstream(project, "toy-db", DB_MODULE)
+    path = project.env({"toy-net": {"src": "toy-net"}, "toy-db": {"src": "toy-db"}})
+    project.demo("trust", "-e", "t1", "-y")
+    project.demo("plan", "-e", "t1", "--costs")
+    env = lambda: model.load_environment(path, check=False)  # noqa: E731 - each look reads the files afresh
+    table = prices.load()
+    data = operations.saved_estimate(env(), table)
+    assert data["stale"] == [] and operations.stale_text(data) == ""
+    (project.root / "src" / "toy-db" / "terraform" / "main.tf").write_text(DB_MODULE + "\n# changed\n")
+    data = operations.saved_estimate(env(), table)
+    assert data["stale"] == ["toy-db's code"] and operations.stale_text(data) == "toy-db's code has changed since"
+    cheaper = {**table, "sections": {**table.get("sections", {}), "nat_gateway": {"hour": 0.001, "gb": 0.001}}}
+    path.write_text(path.read_text() + "\n# changed\n")
+    data = operations.saved_estimate(env(), cheaper)
+    assert operations.stale_text(data) == "the file, toy-db's code and the prices have changed since"
+
+
+def test_an_estimate_from_before_code_and_prices_were_kept_checks_only_the_file(project):
+    path = project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    project.demo("plan", "-e", "t1", "--costs")
+    saved = project.root / ".build" / "t1" / "estimate.json"
+    data = json.loads(saved.read_text())
+    del data["code"], data["prices_sha256"]
+    saved.write_text(json.dumps(data))
+    (project.root / "src" / "toy-net" / "component.yaml").write_text(
+        (project.root / "src" / "toy-net" / "component.yaml").read_text() + "\n"
+    )
+    assert operations.saved_estimate(model.load_environment(path, check=False), {"sections": {}})["stale"] == []

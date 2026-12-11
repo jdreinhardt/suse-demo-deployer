@@ -133,9 +133,11 @@ class Home(Screen):
             heading = Text.assemble(heading, "\n", (f"TTL {row.ttl.describe()}", "red" if expired else "dim"))
         if row.estimate is not None:
             hourly = float(row.estimate.get("hourly") or 0)
-            cost = f"Estimated {costs.money(hourly)} an hour, {costs.money(hourly * 24)} a day ({operations.estimate_age(row.estimate)})"
+            amount = f"{costs.money(hourly)} an hour, {costs.money(hourly * 24)} a day"
+            age = operations.estimate_age(row.estimate)
+            cost = f"Would cost {amount} once deployed ({age})" if row.not_deployed else f"Estimated {amount} ({age})"
             if row.estimate.get("stale"):
-                cost += "; the file has changed since"
+                cost += f"; {operations.stale_text(row.estimate)}"
             heading = Text.assemble(heading, "\n", (cost, "yellow" if row.estimate.get("stale") else "dim"))
         if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
             heading = Text.assemble(heading, "\n", (advice, "yellow" if row.lock_alive is not True else "cyan"))

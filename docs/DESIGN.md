@@ -601,9 +601,14 @@ as `up` runs them, each once the stages before it have handed on their
 outputs.
 
 **Kept.** An estimate of the whole environment (not of a few components) is
-saved to `.build/<env>/estimate.json` with when it was made and a digest of
-the environment file. `list` and the TUI show it without planning, and mark
-it once the file no longer matches. A plan that was stopped saves nothing.
+saved to `.build/<env>/estimate.json` with when it was made and digests of
+what it was made from: the environment file, each component's code (the
+digest its lock entry keeps) and the price table's sections. `list` and the
+TUI show it without planning, and mark it once any of those no longer
+matches, naming which. Only the sections are compared, so a price table
+rebuilt with the same prices leaves the estimate current. An estimate saved
+before the code and prices were kept is checked against the file alone. A
+plan that was stopped saves nothing.
 
 **Rules.** `costs.py` holds a rule for each billable resource type: an
 instance's type and its image's platform (the AMI's usage operation, the

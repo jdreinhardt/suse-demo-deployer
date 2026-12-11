@@ -384,8 +384,11 @@ every item included, for scripts.
 
 The last estimate of a whole environment is kept in
 `.build/<name>/estimate.json`. `suse-demo list` and the TUI's home screen
-show it per hour, marked with `*` once the file has changed since, and the
-TUI's Costs tab shows it in full.
+show it per hour, and the TUI's Costs tab shows it in full. It is marked
+with `*` once the environment file, a component's code or the price table
+has changed since; the Costs tab says which. For an environment that is not
+deployed the cost is dim: it is what the environment would cost, not what
+it costs now.
 
 ### Hosts, logs and shell completion
 
@@ -445,7 +448,8 @@ TUI's Costs tab shows it in full.
   - Estimate (`c`) plans every stage and fills the Costs tab with what the
     environment costs to run, with a progress bar naming the stages being
     planned. It changes nothing. The tab shows the last estimate at once,
-    with its age, and says when the file has changed since.
+    with its age, and says when the file, a component's code or the prices
+    have changed since.
   - Down asks first, naming what it destroys.
   - Stop stops the way Ctrl-C does, so the next Up resumes.
   - Sweep lists what is still tagged for the environment in AWS and deletes

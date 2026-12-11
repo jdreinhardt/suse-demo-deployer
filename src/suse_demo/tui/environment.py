@@ -74,6 +74,7 @@ class EnvironmentScreen(Screen):
         self.running: str | None = None
         self.outputs: dict = {}  # each component's show entries and hosts, as last read
         self.transcript: list[str] = []  # every line of the runs, as plain text
+        self.not_deployed = False  # every stage pending, as last read: the estimate is what it would cost
 
     # --- Layout -----------------------------------------------------------------
 
@@ -225,6 +226,7 @@ class EnvironmentScreen(Screen):
         # A switched-off component's stages are left out unless they ran: then down still has them to undo.
         hidden = sorted({row.stage.split(".")[0] for row in rows if row.state == "disabled"})
         rows = [row for row in rows if row.state != "disabled"]
+        self.not_deployed = operations.not_deployed(rows)
         off = f" · [dim]switched off: {escape(', '.join(hidden))}[/dim]" if hidden else ""
         notes = list(notes or [])
         if lock_advice and not self.running:  # during its own run, the lock and the running stages are this app's
@@ -260,7 +262,9 @@ class EnvironmentScreen(Screen):
 
         heading = Text.assemble(("Estimated ", "dim"), (operations.estimate_age(data), "dim"))
         if data.get("stale"):
-            heading.append("  ·  the file has changed since: press c for a new estimate", style="yellow")
+            heading.append(f"  ·  {operations.stale_text(data)}: press c for a new estimate", style="yellow")
+        if self.not_deployed:
+            heading.append("  ·  not deployed, so this is what it would cost", style="dim")
         if not data.get("ok", True):
             heading.append("  ·  some stages could not be planned", style="yellow")
         box.update(Group(heading, Text(""), operations.estimate_view(data, ttl, heading=False)))

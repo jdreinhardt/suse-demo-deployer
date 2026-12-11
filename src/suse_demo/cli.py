@@ -759,6 +759,8 @@ def list_cmd(folder: Path) -> None:
     console.print(table)
     if any(row.estimate and row.estimate.get("stale") for row in rows):
         console.print(f"[dim]{escape(operations.STALE_NOTE)}[/dim]", highlight=False)
+    if any(row.estimate and row.not_deployed for row in rows):
+        console.print(f"[dim]{escape(operations.UNDEPLOYED_NOTE)}[/dim]", highlight=False)
     for row in rows:
         if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
             console.print(f"[yellow]{escape(row.name)}:[/yellow] {escape(advice)}", highlight=False)
