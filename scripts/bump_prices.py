@@ -12,8 +12,10 @@ components' Terraform declares, keeping every instance type and EBS volume
 type. Reading EC2's file (about 300 MB) takes a minute or two.
 
 --check reads only the first lines of each file, where AWS puts its
-Publication Date, so it takes seconds, and exits 1 when any file is newer
-than the table: it can run in CI.
+Publication Date, so it takes seconds. It exits 0 when the table is
+current, 1 when any file is newer, and 2 when it could not tell (AWS could
+not be reached), so a scheduled job can tell the three apart
+(.github/workflows/prices.yml).
 
 Run it with the project's Python (.venv/bin/python): it uses the suse_demo package.
 """
@@ -27,6 +29,7 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from suse_demo import costs, prices
+from suse_demo.errors import DemoError
 
 ROOT = Path(__file__).resolve().parent.parent
 TABLE = ROOT / "catalog" / "prices.json"
@@ -117,6 +120,14 @@ def main(argv: list[str] | None = None, read: Callable[[str], Iterable[str]] | N
     parser.add_argument("--check", action="store_true", help="say whether AWS has published newer prices; change nothing")
     parser.add_argument("--dry-run", action="store_true", help="rebuild and report the changes without writing them")
     args = parser.parse_args(argv)
+    try:
+        return run(args, read)
+    except DemoError as exc:  # AWS's files could not be fetched
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+def run(args: argparse.Namespace, read: Callable[[str], Iterable[str]] | None) -> int:
     try:
         old = json.loads(TABLE.read_text())
     except (OSError, ValueError):

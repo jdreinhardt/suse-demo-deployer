@@ -629,7 +629,10 @@ writes a newer one to the cache, and `plan` takes each section from the
 newer of the two. `scripts/bump_prices.py` rebuilds the shipped table and
 lists what changed; the table keeps each file's publication date, so
 `--check` can tell from the first lines of each file, in seconds, whether
-AWS has published newer prices. Only us-east-1 is kept: other regions differ by a few
+AWS has published newer prices. `.github/workflows/prices.yml` runs that
+check on the 1st and 15th of each month and, when there is something newer,
+opens (or updates) one pull request with the rebuilt table and the list of
+changes, so the shipped prices are reviewed rather than pushed. Only us-east-1 is kept: other regions differ by a few
 percent, and the estimate says so.
 
 **Left out.** Charges by use (data processing, transfer, requests), AWS

@@ -526,6 +526,8 @@ scripts/bump_prices.py         refresh catalog/prices.json from AWS's price
                                list, listing what changed (--check: is it current)
 scripts/check_wheel.py         check a built wheel bundles exactly what git tracks
 .github/workflows/ci.yml       lint, the tiers that need no AWS, and the wheel
+.github/workflows/prices.yml   on the 1st and 15th, a pull request refreshing
+                               catalog/prices.json when AWS has newer prices
 .build/<env>/                  generated per environment: Terraform working
                                data, inventories, credentials (gitignored)
 ```

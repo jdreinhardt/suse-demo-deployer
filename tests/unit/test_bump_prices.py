@@ -102,3 +102,14 @@ def test_a_repriced_type_shows_in_a_rebuild(bump, capsys):
     bump.main(["--dry-run"], read=aws("2026-12-02T00:00:00Z", rows))
     out = capsys.readouterr().out
     assert "published: 2026-12-01 → 2026-12-02" in out and "t3.medium: Linux 0.0416 → 0.05 (+20.2%)" in out
+
+
+def test_when_aws_cannot_be_reached_it_exits_2(bump, capsys):
+    from suse_demo.errors import DemoError
+
+    def unreachable(url):
+        raise DemoError(f"could not fetch {url}: no network")
+
+    assert bump.main(["--check"], read=unreachable) == 2
+    assert bump.main([], read=unreachable) == 2
+    assert "error: could not fetch" in capsys.readouterr().err and not bump.TABLE.exists()
