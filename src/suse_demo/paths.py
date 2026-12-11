@@ -93,6 +93,7 @@ class EnvPaths:
         self.logs = self.root / "logs"
         self.status = self.root / "status.json"
         self.ttl = self.root / "ttl.json"
+        self.estimate = self.root / "estimate.json"  # plan's last cost estimate of the whole environment
         self.lock = self.root / "lock"
         self.known_hosts = self.root / "known_hosts"  # suse-demo ssh's host keys, gone with a full down
         self.local_state = self.root / "state"

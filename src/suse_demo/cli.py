@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -36,7 +37,7 @@ from . import sources as sources_mod
 from . import ttl as ttl_mod
 from .errors import DemoError, ValidationError
 from .model import Environment, load_component, load_environment, resolve_env_path, suggestion_problems
-from .runner import Session, plan, show_graph
+from .runner import Session, show_graph
 
 console = Console()
 err = Console(stderr=True)
@@ -202,8 +203,10 @@ def validate(env_name: str, offline: bool, principal: str | None) -> None:
 @ENV_OPTION
 @COMPONENTS_ARGUMENT
 @click.option("--graph", "graph_only", is_flag=True, help="Only show which stages wait for which; touches nothing")
-@click.option("--json", "as_json", is_flag=True, help="Print only the cost estimate, as JSON; tofu's output goes to the logs")
-def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool, as_json: bool) -> None:
+@click.option("--costs", "costs_only", is_flag=True, help="Print only the cost estimate; tofu's output goes to the logs")
+@click.option("--json", "as_json", is_flag=True, help="Print only the cost estimate, as JSON")
+@click.option("--parallel", default=4, show_default=True, type=click.IntRange(min=1), help="Stages planned at once")
+def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool, costs_only: bool, as_json: bool, parallel: int) -> None:
     """tofu plan every terraform stage, and estimate what the result costs to run.
 
     Stages after one that is not deployed yet are planned against its planned
@@ -214,74 +217,33 @@ def plan_cmd(env_name: str, components: tuple[str, ...], graph_only: bool, as_js
         return
     _require_trust(env, env_name, graph.with_dependencies(env, list(components)) if components else None)
     _preflight(env, _secrets_used_by_terraform(env))
-    quiet = Console(file=io.StringIO()) if as_json else console
-    with Session(env, quiet) as session:
-        session.load_status()
-        holder: dict = {}
+    quiet = as_json or costs_only
+    holder: dict = {}
+    # Quietly, tofu's output goes only to the logs, and a spinner on stderr
+    # says which stage is being planned: a first plan of a big environment
+    # takes a minute or more, mostly tofu init.
+    reporter = operations.Reporter(Console(file=io.StringIO()), err, click.confirm) if quiet else REPORT
+    with err.status("Planning…") if quiet else contextlib.nullcontext() as status:
+
+        def on_progress(running: list[str], finished: int, total: int) -> None:
+            if status is not None and running:
+                status.update(f"Planning {', '.join(running)} ({finished} of {total} done)…")
 
         def work() -> bool:
-            holder["planned"] = plan(session, list(components), echo=not as_json)
-            return holder["planned"].ok
+            holder["report"] = operations.plan_costs(
+                reporter, env, list(components), echo=not quiet, parallel=parallel, on_progress=on_progress
+            )
+            return holder["report"].ok
 
         ok = _in_worker(work)
-        try:
-            record = ttl_mod.Record.from_dict(session.store.load_ttl())
-        except Exception:  # noqa: BLE001 - the TTL only adds a line to the estimate
-            record = None
-    planned = holder["planned"]
-    table = prices_mod.load()
-    estimate = costs.estimate(planned.plans, table, planned.skipped)
-    ttl_cost = operations.ttl_cost(env, record, estimate.hourly)
+    report: operations.CostReport = holder["report"]
     if as_json:
-        data = {"ok": ok, **estimate.to_dict()}
-        if ttl_cost:
-            data["ttl"] = {"hours": round(ttl_cost[0], 2), "cost": round(ttl_cost[1], 2), "until_expiry": ttl_cost[2]}
-        click.echo(json.dumps(data, indent=2))
+        click.echo(json.dumps(report.to_dict(), indent=2))
     else:
-        _print_estimate(estimate, table, ttl_cost)
+        console.print()
+        console.print(operations.estimate_view(report.to_dict()), highlight=False)
     if not ok:
         sys.exit(1)
-
-
-def _print_estimate(estimate: costs.Estimate, table: dict, ttl_cost: tuple[float, float, bool] | None) -> None:
-    console.print()
-    if not table["sections"]:
-        console.print("[yellow]No price table, so no cost estimate: 'suse-demo prices update' makes one.[/yellow]")
-        return
-    console.rule("[bold]Estimated cost")
-    grid = Table(box=None, pad_edge=False, show_header=True, header_style="bold")
-    grid.add_column("")
-    grid.add_column("per hour", justify="right")
-    grid.add_column("per day", justify="right")
-    for component, total in estimate.by_component().items():
-        grid.add_row(f"[bold]{escape(component)}[/bold]", costs.money(total), costs.money(total * 24))
-        grouped: dict[str, list[float]] = {}
-        for item in estimate.items:
-            if item.component == component:
-                grouped.setdefault(item.what, []).append(item.hourly)
-        for what, rates in grouped.items():
-            label = f"{len(rates)} × {what}" if len(rates) > 1 else what
-            grid.add_row(f"  [dim]{escape(label)}[/dim]", f"[dim]{costs.money(sum(rates))}[/dim]", "")
-    grid.add_row("[bold]total[/bold]", f"[bold]{costs.money(estimate.hourly)}[/bold]", f"[bold]{costs.money(estimate.hourly * 24)}[/bold]")
-    console.print(grid)
-    if ttl_cost:
-        hours, cost, until_expiry = ttl_cost
-        span = ttl_mod.span(timedelta(hours=hours))
-        what = f"Until it expires, in {span}" if until_expiry else f"For its {span} TTL"
-        console.print(f"[bold]{what}: about {costs.money(cost)}[/bold]", highlight=False)
-    if estimate.unpriced:
-        console.print("\n[yellow]Not priced[/yellow] (left out of the totals):")
-        for entry in estimate.unpriced:
-            console.print(f"  {escape(entry.component)}: {escape(entry.address)}: {escape(entry.reason)}", highlight=False)
-    if estimate.skipped:
-        console.print("\n[yellow]Not planned[/yellow], so not in the totals:")
-        for stage_id, reason in estimate.skipped.items():
-            console.print(f"  {escape(stage_id)}: {escape(reason)}", highlight=False)
-    console.print()
-    for note in estimate.notes:
-        console.print(f"[dim]{escape(note)}[/dim]", highlight=False)
-    if estimate.published:
-        console.print(f"[dim]Prices as AWS published them on {escape(estimate.published[:10])}.[/dim]", highlight=False)
 
 
 @cli.command()
@@ -753,13 +715,22 @@ def list_cmd(folder: Path) -> None:
         return
     locks = any(row.lock is not None for row in rows)
     ttls = any(row.ttl is not None or row.ttl_setting for row in rows)
+    priced = any(row.estimate is not None for row in rows)
     table = Table(box=None, pad_edge=False)
-    for column in ("env", "file", "region", "components", "status", "updated") + (("ttl",) if ttls else ()) + (("lock",) if locks else ()):
+    columns = ("env", "file", "region", "components", "status", "updated")
+    for column in columns + (("ttl",) if ttls else ()) + (("est. cost",) if priced else ()) + (("lock",) if locks else ()):
         table.add_column(column)
     for row in rows:
         cells = [row.name, str(row.file), row.region, row.components, operations.status_text(row), row.updated]
-        table.add_row(*cells, *([operations.ttl_text(row)] if ttls else []), *([operations.lock_text(row)] if locks else []))
+        table.add_row(
+            *cells,
+            *([operations.ttl_text(row)] if ttls else []),
+            *([operations.cost_text(row)] if priced else []),
+            *([operations.lock_text(row)] if locks else []),
+        )
     console.print(table)
+    if any(row.estimate and row.estimate.get("stale") for row in rows):
+        console.print(f"[dim]{escape(operations.STALE_NOTE)}[/dim]", highlight=False)
     for row in rows:
         if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
             console.print(f"[yellow]{escape(row.name)}:[/yellow] {escape(advice)}", highlight=False)

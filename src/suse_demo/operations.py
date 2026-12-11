@@ -9,6 +9,7 @@ DemoError, ValidationError or KeyboardInterrupt.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -17,24 +18,27 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from botocore.exceptions import BotoCoreError, ClientError
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markup import escape
+from rich.rule import Rule
+from rich.table import Table
 from rich.text import Text
 
 from . import aws, checks, costs, graph, refs, trust, ttl_aws
 from . import backend as backend_mod
 from . import hosts as hosts_mod
+from . import prices as prices_mod
 from . import snapshot as snapshot_mod
 from . import sweep as sweep_mod
 from . import ttl as ttl_mod
 from .actions.terraform import Terraform
 from .errors import DemoError, ValidationError
 from .model import Environment, load_environment, resolve_env_path
-from .runner import Down, Session, Up
+from .runner import Down, Planned, Session, Up, plan
 
 
 @dataclass
@@ -517,6 +521,143 @@ def ssh_command(r: Reporter, env_name: str, host: str, user: str | None = None, 
     return hosts_mod.ssh_command(target, rows, key, str(env.paths.known_hosts), user, command)
 
 
+@dataclass
+class CostReport:
+    """plan's result with its cost estimate: shared by plan and the TUI."""
+
+    planned: Planned
+    estimate: costs.Estimate
+    table: dict  # the price table it used
+    ttl_cost: tuple[float, float, bool] | None  # see ttl_cost
+
+    @property
+    def ok(self) -> bool:
+        return self.planned.ok
+
+    def to_dict(self) -> dict:
+        data = {"ok": self.ok, "priced": bool(self.table.get("sections")), **self.estimate.to_dict(), "failed": self.planned.failed}
+        if self.ttl_cost:
+            hours, cost, until_expiry = self.ttl_cost
+            data["ttl"] = {"hours": round(hours, 2), "cost": round(cost, 2), "until_expiry": until_expiry}
+        return data
+
+
+def plan_costs(
+    r: Reporter,
+    env: Environment,
+    components: list[str],
+    echo: bool = True,
+    parallel: int = 4,
+    on_progress: Callable[[list[str], int, int], None] | None = None,
+) -> CostReport:
+    """Plans every terraform stage (runner.plan) and prices the result. Lines
+    go to r.out; echo also streams tofu's output there. An estimate of the
+    whole environment is saved for the TUI and list to show without planning."""
+    with Session(env, r.out) as session:
+        session.load_status()
+        planned = plan(session, components, echo=echo, parallel=parallel, on_progress=on_progress)
+        try:
+            record = ttl_mod.Record.from_dict(session.store.load_ttl())
+        except Exception:  # noqa: BLE001 - the TTL only adds a line to the estimate
+            record = None
+    table = prices_mod.load()
+    estimate = costs.estimate(planned.plans, table, planned.skipped)
+    report = CostReport(planned, estimate, table, ttl_cost(env, record, estimate.hourly))
+    if not components and not planned.cancelled:
+        save_estimate(env, report)
+    return report
+
+
+def _file_digest(env: Environment) -> str:
+    try:
+        return hashlib.sha256(env.file.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def save_estimate(env: Environment, report: CostReport) -> None:
+    """Keeps the estimate in .build/<env>/estimate.json, with when it was made
+    and a digest of the file it was made from, so a change shows it is old."""
+    data = {"saved": ttl_mod.now().isoformat(timespec="seconds"), "file_sha256": _file_digest(env), **report.to_dict()}
+    env.paths.ensure(env.paths.root)
+    with tempfile.NamedTemporaryFile("w", dir=env.paths.root, delete=False, suffix=".tmp") as handle:
+        json.dump(data, handle, indent=2)
+    os.replace(handle.name, env.paths.estimate)
+
+
+def saved_estimate(env: Environment) -> dict | None:
+    """The last saved estimate, with stale set when the file has changed since.
+    None when there is none, or it does not read."""
+    try:
+        data = json.loads(env.paths.estimate.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or "hourly" not in data:
+        return None
+    data["stale"] = data.get("file_sha256") != _file_digest(env)
+    return data
+
+
+def estimate_age(data: dict) -> str:
+    """How long ago a saved estimate was made: '20 minutes ago'."""
+    try:
+        saved = datetime.fromisoformat(data["saved"])
+    except (KeyError, TypeError, ValueError):
+        return "at an unknown time"
+    seconds = max(0.0, (ttl_mod.now() - saved).total_seconds())
+    if seconds < 60:
+        return "just now"
+    return f"{ttl_mod.span(timedelta(seconds=seconds))} ago"
+
+
+def estimate_view(data: dict, ttl: tuple[float, float, bool] | None = None, heading: bool = True) -> Group:
+    """An estimate (CostReport.to_dict, or a saved one) as rich renderables:
+    each component with its items, the total, then what was left out and why.
+    ttl, when given, replaces the one in data: a saved one goes out of date."""
+    if not data.get("priced", True):
+        return Group(Text("No price table, so no cost estimate: 'suse-demo prices update' makes one.", style="yellow"))
+    parts: list = [Rule("[bold]Estimated cost")] if heading else []
+    grid = Table(box=None, pad_edge=False, show_header=True, header_style="bold")
+    grid.add_column("")
+    grid.add_column("per hour", justify="right")
+    grid.add_column("per day", justify="right")
+    items = data.get("items") or []
+    for component, total in (data.get("components") or {}).items():
+        grid.add_row(Text(component, style="bold"), costs.money(total), costs.money(total * 24))
+        grouped: dict[str, list[float]] = {}
+        for item in items:
+            if item["component"] == component:
+                grouped.setdefault(item["what"], []).append(item["hourly"])
+        for what, rates in grouped.items():
+            label = f"{len(rates)} × {what}" if len(rates) > 1 else what
+            grid.add_row(Text(f"  {label}", style="dim"), Text(costs.money(sum(rates)), style="dim"), "")
+    hourly = float(data.get("hourly") or 0)
+    daily = float(data.get("daily", hourly * 24))
+    grid.add_row(Text("total", style="bold"), Text(costs.money(hourly), style="bold"), Text(costs.money(daily), style="bold"))
+    parts.append(grid)
+    if ttl is None and data.get("ttl"):
+        ttl = (data["ttl"]["hours"], data["ttl"]["cost"], data["ttl"]["until_expiry"])
+    if ttl:
+        hours, cost, until_expiry = ttl
+        span = ttl_mod.span(timedelta(hours=hours))
+        what = f"Until it expires, in {span}" if until_expiry else f"For its {span} TTL"
+        parts.append(Text(f"{what}: about {costs.money(cost)}", style="bold"))
+    if data.get("failed"):
+        parts.append(Text("\nPlan failed", style="red") + Text(", so not in the totals:"))
+        parts.extend(Text(f"  {stage_id}: see {log}") for stage_id, log in data["failed"].items())
+    if data.get("unpriced"):
+        parts.append(Text("\nNot priced", style="yellow") + Text(" (left out of the totals):"))
+        parts.extend(Text(f"  {u['component']}: {u['address']}: {u['reason']}") for u in data["unpriced"])
+    if data.get("not_planned"):
+        parts.append(Text("\nNot planned", style="yellow") + Text(", so not in the totals:"))
+        parts.extend(Text(f"  {stage_id}: {reason}") for stage_id, reason in data["not_planned"].items())
+    parts.append(Text(""))
+    parts.extend(Text(note, style="dim") for note in data.get("notes") or [])
+    if published := data.get("prices_published"):
+        parts.append(Text(f"Prices as AWS published them on {published[:10]}.", style="dim"))
+    return Group(*parts)
+
+
 def ttl_cost(env: Environment, record: ttl_mod.Record | None, hourly: float) -> tuple[float, float, bool] | None:
     """(hours, cost, whether that is the time left) for plan's estimate: the
     time left when a TTL is running, or the whole TTL the file sets when it
@@ -574,6 +715,7 @@ class EnvRow:
     lock_alive: bool | None = None  # whether that run is still going; None when this machine cannot tell
     ttl: ttl_mod.Record | None = None  # its TTL record, if it has one
     ttl_setting: str = ""  # the file's ttl:, as written
+    estimate: dict | None = None  # plan's last saved cost estimate (saved_estimate)
 
     @property
     def run_died(self) -> bool:
@@ -659,6 +801,7 @@ def env_rows(folder: Path, console: Console) -> list[EnvRow]:
             rows.append(EnvRow("?", file, error=str(exc).splitlines()[0][:60]))
             continue
         row = EnvRow(env.name, file, env.region, ", ".join(env.enabled()), ttl_setting=env.ttl.after if env.ttl else "")
+        row.estimate = saved_estimate(env)
         try:
             with Session(env, console) as session:
                 session.load_status()
@@ -705,6 +848,20 @@ def ttl_text(row: EnvRow) -> Text:
             return Text("torn down", style="yellow")
         return Text(row.ttl.short(), style="red" if row.ttl.expired() else "")
     return Text(f"{row.ttl_setting} from up", style="dim") if row.ttl_setting else Text("")
+
+
+def cost_text(row: EnvRow) -> Text:
+    """The cost column of suse-demo list and the TUI's home: plan's last
+    estimate per hour, dim with a * when the file has changed since."""
+    if row.estimate is None:
+        return Text("")
+    text = f"{costs.money(float(row.estimate.get('hourly') or 0))}/h"
+    if not row.estimate.get("ok", True):
+        text += "?"
+    return Text(f"{text}*", style="dim") if row.estimate.get("stale") else Text(text)
+
+
+STALE_NOTE = "* the file has changed since this estimate: plan --costs makes a new one."
 
 
 def ttl_summary(env: Environment, record: ttl_mod.Record | None) -> str | None:

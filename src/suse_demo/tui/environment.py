@@ -5,6 +5,11 @@ progress arrives through the session's on_status hook and updates its row;
 the run's lines go to the Log tab. Stop cancels the way Ctrl-C does in the
 CLI: tofu is signalled and given time to save state, and the stage is
 recorded as interrupted.
+
+Estimate plans every stage (operations.plan_costs) and fills the Costs tab.
+It changes nothing, but it is a run like the others, so only one goes at a
+time and Stop ends it. The last estimate is saved, so the tab shows it at
+once, with its age.
 """
 
 from __future__ import annotations
@@ -21,9 +26,22 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Checkbox, DataTable, Footer, Header, RichLog, Select, Static, TabbedContent, TabPane, TextArea
+from textual.widgets import (
+    Button,
+    Checkbox,
+    DataTable,
+    Footer,
+    Header,
+    ProgressBar,
+    RichLog,
+    Select,
+    Static,
+    TabbedContent,
+    TabPane,
+    TextArea,
+)
 
-from .. import operations, proc, trust
+from .. import costs, operations, proc, trust
 from .. import ttl as ttl_mod
 from ..backend import cached_ttl, run_alive
 from ..errors import DemoError, ValidationError
@@ -38,6 +56,7 @@ CLI_ONLY = "Also from the command line: suse-demo migrate-state, update, compone
 class EnvironmentScreen(Screen):
     BINDINGS = [
         Binding("v", "validate", "Validate"),
+        Binding("c", "estimate", "Costs"),
         Binding("u", "up", "Up"),
         Binding("d", "down", "Down"),
         Binding("s", "stop", "Stop"),
@@ -63,6 +82,7 @@ class EnvironmentScreen(Screen):
         yield Header()
         with Horizontal(id="actions", classes="bar"):
             yield Button("Validate", id="validate", compact=True)
+            yield Button("Estimate", id="estimate", compact=True, tooltip="tofu plan every stage and estimate what it costs to run")
             yield Button("Up", id="up", variant="success", compact=True)
             yield Checkbox("skip AWS checks", False, id="skip-checks", compact=True)
             yield Button("Down", id="down", variant="error", compact=True)
@@ -77,6 +97,12 @@ class EnvironmentScreen(Screen):
             with TabPane("Outputs", id="tab-outputs"):
                 with VerticalScroll():
                     yield Static("", id="outputs")
+            with TabPane("Costs", id="tab-costs"):
+                with Horizontal(id="cost-progress"):
+                    yield ProgressBar(id="cost-bar", show_eta=False)
+                    yield Static("", id="cost-status")
+                with VerticalScroll():
+                    yield Static("", id="costs")
             with TabPane("Log", id="tab-log"):
                 yield RichLog(id="log", markup=False, highlight=False, wrap=True)
             with TabPane("Stage logs", id="tab-stage-logs"):
@@ -170,7 +196,9 @@ class EnvironmentScreen(Screen):
             alive = run_alive(lock) if lock else None
             died = any(row.state == "running" for row in rows) and (lock is None or alive is False)
             advice = operations.lock_advice(lock, alive, died)
-        bridge.deliver(self, self.show, env, rows, outputs, notes, advice, operations.ttl_summary(env, record) or "")
+        estimate = operations.saved_estimate(env)
+        ttl = operations.ttl_cost(env, record, float(estimate.get("hourly") or 0)) if estimate else None
+        bridge.deliver(self, self.show, env, rows, outputs, notes, advice, operations.ttl_summary(env, record) or "", (estimate, ttl))
 
     def show_problem(self, message: str) -> None:
         self.query_one("#env-summary", Static).update(f"[red]{escape(message)}[/red]")
@@ -187,6 +215,7 @@ class EnvironmentScreen(Screen):
         notes: list[str] | None = None,
         lock_advice: str = "",
         ttl_line: str = "",
+        estimate: tuple[dict | None, tuple[float, float, bool] | None] = (None, None),
     ) -> None:
         self.env = env
         self.title = f"suse-demo · {env.name}"
@@ -216,6 +245,30 @@ class EnvironmentScreen(Screen):
         self.query_one("#file", Static).update(Syntax(env.file.read_text(), "yaml", line_numbers=True))
         logs = sorted(p.name for p in env.paths.logs.glob("*.log")) if env.paths.logs.is_dir() else []
         self.query_one("#stage-log-choice", Select).set_options([(name, name) for name in logs])
+        self.show_costs(*estimate)
+
+    def show_costs(self, data: dict | None, ttl: tuple[float, float, bool] | None) -> None:
+        box = self.query_one("#costs", Static)
+        if data is None:
+            box.update(
+                "No estimate yet. Press c, or Estimate, to plan every stage and price what it would run.\n"
+                "[dim]Nothing is changed. The first estimate runs tofu init for each stage, so it can take a "
+                "minute or two; after that, a few seconds a stage.[/dim]"
+            )
+            return
+        from rich.console import Group
+
+        heading = Text.assemble(("Estimated ", "dim"), (operations.estimate_age(data), "dim"))
+        if data.get("stale"):
+            heading.append("  ·  the file has changed since: press c for a new estimate", style="yellow")
+        if not data.get("ok", True):
+            heading.append("  ·  some stages could not be planned", style="yellow")
+        box.update(Group(heading, Text(""), operations.estimate_view(data, ttl, heading=False)))
+
+    def cost_progress(self, running: list[str], finished: int, total: int) -> None:
+        self.query_one("#cost-bar", ProgressBar).update(total=max(total, 1), progress=finished)
+        what = f"Planning {', '.join(running)}" if running else "Pricing"
+        self.query_one("#cost-status", Static).update(f"{escape(what)}  [dim]({finished} of {total} stages done)[/dim]")
 
     @staticmethod
     def _state(state: str) -> Text:
@@ -255,22 +308,23 @@ class EnvironmentScreen(Screen):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         action = event.button.id
-        if action in ("validate", "up", "down", "stop", "sweep", "unlock", "edit", "back"):
+        if action in ("validate", "estimate", "up", "down", "stop", "sweep", "unlock", "edit", "back"):
             getattr(self, f"action_{action}")()
 
-    def _start(self, what: str) -> bool:
+    def _start(self, what: str, tab: str = "tab-log") -> bool:
         if self.running:
             self.notify(f"{self.running} is still running", severity="warning")
             return False
         self.running = what
         for button in self.query("#actions Button"):
             button.disabled = button.id != "stop"
-        self.query_one("#tabs", TabbedContent).active = "tab-log"
+        self.query_one("#tabs", TabbedContent).active = tab
         self.write(f"── {what} {self.env_name} ──")
         return True
 
     def _finished(self, message: str, severity: str = "information") -> None:
         self.running = None
+        self.query_one("#cost-progress").remove_class("shown")
         for button in self.query("#actions Button"):
             button.disabled = button.id == "stop"
         self.write(message)
@@ -311,6 +365,41 @@ class EnvironmentScreen(Screen):
             self._report(exc)
             return
         bridge.deliver(self, self._finished, "Valid." if ok else "Problems found; see the Log tab.", "information" if ok else "error")
+
+    def action_estimate(self) -> None:
+        if self._start("estimate", tab="tab-costs"):
+            self.query_one("#cost-progress").add_class("shown")
+            self.cost_progress([], 0, 0)
+            self.run_estimate()
+
+    @work(thread=True, exclusive=True, group="run")
+    def run_estimate(self) -> None:
+        r = bridge.reporter(self.app, self.write)
+        if not self._trusted(r):
+            return
+        proc.CANCEL.clear()
+        try:
+            env = operations.load(r, self.env_name)
+            operations.preflight(r, env, operations.secrets_used_by_terraform(env))
+            report = operations.plan_costs(
+                r,
+                env,
+                [],
+                echo=False,
+                on_progress=lambda running, finished, total: bridge.deliver(self, self.cost_progress, running, finished, total),
+            )
+        except KeyboardInterrupt:
+            bridge.deliver(self, self._finished, "Estimate stopped; nothing was saved.", "warning")
+            return
+        except Exception as exc:  # noqa: BLE001 - shown in the log, the app stays up
+            self._report(exc)
+            return
+        if report.planned.cancelled:
+            bridge.deliver(self, self._finished, "Estimate stopped; nothing was saved.", "warning")
+        elif report.ok:
+            bridge.deliver(self, self._finished, f"Estimated {costs.money(report.estimate.hourly)} an hour. See the Costs tab.")
+        else:
+            bridge.deliver(self, self._finished, "Some stages could not be planned; see the Costs tab.", "warning")
 
     def action_up(self) -> None:
         if self._start("up"):
@@ -384,7 +473,7 @@ class EnvironmentScreen(Screen):
         bridge.deliver(self, self._finished, message, severity)
 
     def action_stop(self) -> None:
-        if self.running in ("up", "down") and not proc.CANCEL.is_set():
+        if self.running in ("up", "down", "estimate") and not proc.CANCEL.is_set():
             self.write("Stopping: tofu is given time to save state…")
             self.stop_children()
 

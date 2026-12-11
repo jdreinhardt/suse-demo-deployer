@@ -452,14 +452,24 @@ class Planned:
     ok: bool = True
     plans: list[costs.StagePlan] = field(default_factory=list)
     skipped: dict[str, str] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)  # stage id -> its plan log
+    cancelled: bool = False  # stopped part way (Ctrl-C, or Stop in the TUI)
 
 
-def plan(session: Session, components: list[str], echo: bool = True) -> Planned:
-    """tofu plan every terraform stage, in order. A stage that is not deployed
-    hands its planned outputs on, with UNKNOWN for what only the apply can
-    tell, so the stages after it are planned too. A plan made against those
-    that fails is reported as not planned rather than as a failure: the
-    missing values may be all that is wrong."""
+def plan(
+    session: Session,
+    components: list[str],
+    echo: bool = True,
+    parallel: int = 4,
+    on_progress: Callable[[list[str], int, int], None] | None = None,
+) -> Planned:
+    """tofu plan every terraform stage, up to parallel at a time, each once the
+    stages it waits for are planned. A stage that is not deployed hands its
+    planned outputs on, with UNKNOWN for what only the apply can tell, so the
+    stages after it are planned too. A plan made against those that fails is
+    reported as not planned rather than as a failure: the missing values may
+    be all that is wrong. on_progress is told (the stages being planned, how
+    many are finished, how many there are) whenever that changes."""
     env = session.env
     names = graphs.with_dependencies(env, components or list(env.enabled()))
     graph = graphs.build(env, names)
@@ -476,25 +486,28 @@ def plan(session: Session, components: list[str], echo: bool = True) -> Planned:
         except ClientError:
             session.say(f"[dim]State bucket {bucket} does not exist yet, so nothing is deployed: planning against empty state.[/dim]")
             session.backend.scratch(env.paths.root / "plan-state")
+    order = graph.topo()
+    total = sum(1 for sid in order if graph.nodes[sid].kind == "terraform")
     assumed: set[str] = set()  # stages whose outputs are planned, not real
-    for stage_id in graph.topo():
+    plans: dict[str, costs.StagePlan] = {}
+    lock = threading.Lock()
+
+    def plan_stage(stage_id: str) -> None:
         stage = graph.nodes[stage_id]
         config = env.components[stage.component]
-        if stage.kind != "terraform":
-            if stage.kind == "script" and session.stage_status(stage_id).get("state") != "done":
-                assumed.add(stage_id)  # its outputs come only from running it
-            continue
         log_path = env.paths.logs / f"{stage_id}.plan.log"
         with log_path.open("w") as log:
-            say_line = (lambda line: session.say(f"  {escape(line)}")) if echo else None
+            say_line = (lambda line: session.say(f"[dim]{stage_id}[/dim] {escape(line)}")) if echo else None
             run = session.stage_run(config, stage, log=log, echo=say_line)
             try:
                 resolved = session.resolve(config, stage.spec)
             except refs.Unavailable as exc:
-                result.skipped[stage_id] = str(exc)
+                with lock:
+                    result.skipped[stage_id] = str(exc)
                 session.say(f"[dim]– {stage_id:<24} not planned: {escape(str(exc))}[/dim]")
-                continue
-            upstream = sorted(graph.ancestors(stage_id) & assumed)
+                return
+            with lock:
+                upstream = sorted(graph.ancestors(stage_id) & assumed)
             against = f" (against planned outputs of {', '.join(upstream)})" if upstream else ""
             session.say(f"[cyan]▶[/cyan] {stage_id:<24} tofu plan{against}")
             terraform = Terraform(run)
@@ -508,20 +521,71 @@ def plan(session: Session, components: list[str], echo: bool = True) -> Planned:
             finally:
                 planfile.unlink(missing_ok=True)  # it can hold secret values
             if doc is None:
+                if proc.CANCEL.is_set():
+                    raise proc.Cancelled()
                 if upstream:
                     reason = f"could not be planned before {', '.join(upstream)} {'is' if len(upstream) == 1 else 'are'} deployed; see {log_path}"
-                    result.skipped[stage_id] = reason
+                    with lock:
+                        result.skipped[stage_id] = reason
                     session.say(f"[yellow]–[/yellow] {stage_id} {escape(reason)}")
                 else:
-                    result.ok = False
+                    with lock:
+                        result.ok = False
+                        result.failed[stage_id] = str(log_path)
                     session.say(f"[red]✖[/red] {stage_id} plan failed; see {escape(str(log_path))}")
-                continue
-            result.plans.append(costs.StagePlan(stage.component, stage.name, doc))
+                return
+            with lock:
+                plans[stage_id] = costs.StagePlan(stage.component, stage.name, doc)
             try:
                 session.stage_outputs(stage.component, stage.name)
             except refs.Unavailable:
                 session.assume_outputs(stage_id, planned_outputs(doc))
-                assumed.add(stage_id)
+                with lock:
+                    assumed.add(stage_id)
+
+    pending = list(order)
+    finished: set[str] = set()
+    futures: dict[cf.Future, str] = {}
+    planned_count = 0
+    with cf.ThreadPoolExecutor(max_workers=parallel) as pool:
+        while pending or futures:
+            ready = True
+            while ready and not proc.CANCEL.is_set():  # stages that are not terraform finish at once
+                ready = False
+                for stage_id in [p for p in pending if graph.deps[p] <= finished]:
+                    stage = graph.nodes[stage_id]
+                    if stage.kind == "terraform":
+                        if len(futures) < parallel:  # so on_progress names only those really running
+                            pending.remove(stage_id)
+                            futures[pool.submit(plan_stage, stage_id)] = stage_id
+                        continue
+                    pending.remove(stage_id)
+                    if stage.kind == "script" and session.stage_status(stage_id).get("state") != "done":
+                        with lock:
+                            assumed.add(stage_id)  # its outputs come only from running it
+                    finished.add(stage_id)
+                    ready = True
+            if on_progress is not None and futures:
+                on_progress(sorted(futures.values()), planned_count, total)
+            if not futures:
+                break
+            done, _ = cf.wait(futures, return_when=cf.FIRST_COMPLETED)
+            for future in done:
+                stage_id = futures.pop(future)
+                try:
+                    future.result()
+                except proc.Cancelled:
+                    result.cancelled = True
+                finished.add(stage_id)
+                planned_count += 1
+    if proc.CANCEL.is_set():
+        result.cancelled = True
+    if result.cancelled:
+        result.ok = False
+        session.say("[yellow]Stopped: not every stage was planned.[/yellow]")
+    if on_progress is not None:
+        on_progress([], planned_count, total)
+    result.plans = [plans[sid] for sid in order if sid in plans]
     return result
 
 

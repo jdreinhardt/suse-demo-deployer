@@ -275,7 +275,7 @@ boundary and any Organizations SCPs, for the environment's region.
 suse-demo validate -e ENV [--offline]       check everything, change nothing
               [--principal ARN]             check another role's AWS permissions
 suse-demo plan -e ENV [COMPONENTS]          tofu plan every stage, and estimate the cost
-              [--graph] [--json]            --graph: only the order; --json: the estimate
+              [--graph] [--costs] [--json]  only the order; only the estimate; it as JSON
 suse-demo prices update [-e ENV]            fetch current prices for plan's estimate
               [--include TYPE] [-o FILE]
 suse-demo up -e ENV [COMPONENTS]            deploy, resuming where the last run stopped
@@ -363,7 +363,17 @@ The prices come from AWS's public Price List and ship with suse-demo in
 keeps every instance type and EBS volume type, and prices the services the
 bundled components use; `-e <name>` adds what that environment's components
 and deployed state use, and `--include aws_<type>` adds one by name.
-`plan --json` prints the estimate, every item included, for scripts.
+`plan --costs` prints only the estimate, with a progress line while it plans
+(tofu's output still goes to `.build/<name>/logs/`). Stages that do not wait
+for each other are planned at the same time, four at once (`--parallel`), so
+the example environment takes about 10 seconds; a first plan takes longer,
+because each stage runs `tofu init` first. `plan --json` prints the estimate,
+every item included, for scripts.
+
+The last estimate of a whole environment is kept in
+`.build/<name>/estimate.json`. `suse-demo list` and the TUI's home screen
+show it per hour, marked with `*` once the file has changed since, and the
+TUI's Costs tab shows it in full.
 
 ### Hosts, logs and shell completion
 
@@ -414,11 +424,16 @@ and deployed state use, and `--include aws_<type>` adds one by name.
   the highlighted one's stages coloured by state. Its buttons open, make,
   edit, validate, bring up, take down or sweep an environment; Down is greyed
   out while nothing is deployed. Validate, Up, Down and Sweep open the
-  environment's own screen and start there.
+  environment's own screen and start there. The est. cost column is the
+  last estimate per hour (see "What will it cost?").
 - **An environment's screen** shows its stages, updated live during a run (a
   switched-off component's are left out unless they ran), its outputs and
   host table, the run's log, each stage's log file, and the file itself.
-  Validate, Up, Down, Stop, Sweep, Unlock and Edit act on it:
+  Validate, Estimate, Up, Down, Stop, Sweep, Unlock and Edit act on it:
+  - Estimate (`c`) plans every stage and fills the Costs tab with what the
+    environment costs to run, with a progress bar naming the stages being
+    planned. It changes nothing. The tab shows the last estimate at once,
+    with its age, and says when the file has changed since.
   - Down asks first, naming what it destroys.
   - Stop stops the way Ctrl-C does, so the next Up resumes.
   - Sweep lists what is still tagged for the environment in AWS and deletes

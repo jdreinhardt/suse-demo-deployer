@@ -95,3 +95,86 @@ def test_prices_update_reads_what_the_components_need(project, monkeypatch, tmp_
     assert sorted(url.split("/aws/")[1].split("/")[0] for url in read) == ["AWSELB", "AmazonEC2", "AmazonEKS", "AmazonRoute53", "AmazonVPC"]
     table = json.loads(out_file.read_text())
     assert table["sections"]["instances"]["types"]["t3.medium"][0] == 0.0416
+
+
+def test_costs_prints_only_the_estimate(project):
+    downstream(project, "toy-db", DB_MODULE)
+    project.env({"toy-net": {"src": "toy-net"}, "toy-db": {"src": "toy-db"}})
+    project.demo("trust", "-e", "t1", "-y")
+    out = project.demo("plan", "-e", "t1", "--costs").output
+    assert "Estimated cost" in out and "total" in out
+    assert "tofu plan" not in out and "Stages and what each waits for" not in out and "terraform_data" not in out
+    assert "will be created" in (project.root / ".build" / "t1" / "logs" / "toy-db.main.plan.log").read_text()
+
+
+def test_costs_still_reports_a_plan_that_fails(project):
+    spec = script_component("toy-broken", stages={"main": {"action": {"terraform": {"module": "terraform"}}}})
+    project.ws.component(spec, files={"terraform/main.tf": 'resource "terraform_data" "x" {\n  input = var.missing\n}\n'})
+    project.env({"toy-broken": {"src": "toy-broken"}})
+    project.demo("trust", "-e", "t1", "-y")
+    out = project.demo("plan", "-e", "t1", "--costs", expect=1).output
+    assert "Plan failed, so not in the totals" in out and "toy-broken.main: see" in out and "Estimated cost" in out
+    data = json.loads(project.demo("plan", "-e", "t1", "--json", expect=1).output)
+    assert data["ok"] is False and list(data["failed"]) == ["toy-broken.main"]
+
+
+def plan_quietly(path, components=(), **kwargs):
+    import io
+
+    from rich.console import Console
+
+    from suse_demo import operations
+    from suse_demo.model import load_environment
+
+    quiet = Console(file=io.StringIO())
+    return operations.plan_costs(
+        operations.Reporter(quiet, quiet, lambda q: True), load_environment(path), list(components), echo=False, **kwargs
+    )
+
+
+def test_stages_that_do_not_wait_for_each_other_are_planned_together(project):
+    downstream(project, "toy-db", DB_MODULE)
+    downstream(project, "toy-db2", DB_MODULE)
+    path = project.env({"toy-net": {"src": "toy-net"}, "toy-db": {"src": "toy-db"}, "toy-db2": {"src": "toy-db2"}})
+    project.demo("trust", "-e", "t1", "-y")
+    seen: list[tuple[list[str], int, int]] = []
+    report = plan_quietly(path, on_progress=lambda *a: seen.append(a))
+    assert report.ok
+    assert seen[0] == (["toy-net.vpc"], 0, 3)
+    assert (["toy-db.main", "toy-db2.main"], 1, 3) in seen  # both at once, after the stage they wait for
+    assert seen[-1] == ([], 3, 3)
+    assert [(p.component, p.stage) for p in report.planned.plans] == [("toy-net", "vpc"), ("toy-db", "main"), ("toy-db2", "main")]
+    one_at_a_time: list[tuple[list[str], int, int]] = []
+    assert plan_quietly(path, parallel=1, on_progress=lambda *a: one_at_a_time.append(a)).ok
+    assert all(len(running) <= 1 for running, _, _ in one_at_a_time)
+
+
+def test_a_stopped_plan_says_so_and_saves_nothing(project):
+    from suse_demo import proc
+
+    path = project.env({"toy-net": {"src": "toy-net"}})
+    project.demo("trust", "-e", "t1", "-y")
+    proc.CANCEL.set()
+    try:
+        report = plan_quietly(path)
+    finally:
+        proc.CANCEL.clear()
+    assert report.planned.cancelled and not report.ok
+    assert not (project.root / ".build" / "t1" / "estimate.json").exists()
+
+
+def test_the_whole_environment_s_estimate_is_saved_and_listed(project):
+    downstream(project, "toy-db", DB_MODULE)
+    path = project.env({"toy-net": {"src": "toy-net"}, "toy-db": {"src": "toy-db"}})
+    project.demo("trust", "-e", "t1", "-y")
+    saved = project.root / ".build" / "t1" / "estimate.json"
+    project.demo("plan", "-e", "t1", "--costs", "toy-net")
+    assert not saved.exists()  # only part of it: not the environment's cost
+    project.demo("plan", "-e", "t1", "--costs")
+    data = json.loads(saved.read_text())
+    assert data["ok"] is True and data["hourly"] == 0 and data["saved"] and data["file_sha256"]
+    out = project.demo("list").output
+    assert "est. cost" in out and "$0.0000/h" in out and "file has changed" not in out
+    path.write_text(path.read_text() + "\n# changed\n")
+    out = project.demo("list").output
+    assert "$0.0000/h*" in out and "file has changed since this estimate" in out

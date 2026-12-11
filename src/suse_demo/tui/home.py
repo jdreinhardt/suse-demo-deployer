@@ -18,7 +18,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, DataTable, Footer, Header, Static
 
-from .. import operations
+from .. import costs, operations
 from . import bridge
 
 # Buttons that act on the highlighted environment, so need one that loads.
@@ -66,7 +66,7 @@ class Home(Screen):
         self.title = "suse-demo"
         self.sub_title = f"environments in {self.envs}/"
         table = self.query_one(DataTable)
-        table.add_columns("env", "status", "region", "components", "updated", "ttl", "lock")
+        table.add_columns("env", "status", "region", "components", "updated", "ttl", "est. cost", "lock")
         self.query_one("#env-detail").border_title = "stages"
         self._enable(None)
         self.action_refresh()
@@ -94,6 +94,7 @@ class Home(Screen):
                 row.components,
                 row.updated,
                 operations.ttl_text(row),
+                operations.cost_text(row),
                 operations.lock_text(row),
                 key=str(row.file),
             )
@@ -129,6 +130,12 @@ class Home(Screen):
         if row.ttl is not None and row.ttl.active:
             expired = row.ttl.expired()
             heading = Text.assemble(heading, "\n", (f"TTL {row.ttl.describe()}", "red" if expired else "dim"))
+        if row.estimate is not None:
+            hourly = float(row.estimate.get("hourly") or 0)
+            cost = f"Estimated {costs.money(hourly)} an hour, {costs.money(hourly * 24)} a day ({operations.estimate_age(row.estimate)})"
+            if row.estimate.get("stale"):
+                cost += "; the file has changed since"
+            heading = Text.assemble(heading, "\n", (cost, "yellow" if row.estimate.get("stale") else "dim"))
         if advice := operations.lock_advice(row.lock, row.lock_alive, row.run_died):
             heading = Text.assemble(heading, "\n", (advice, "yellow" if row.lock_alive is not True else "cyan"))
         if not row.stages:

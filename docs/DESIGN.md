@@ -596,6 +596,14 @@ is reported as not planned rather than as a failure, since the stand-in may
 be all that is wrong. A stage that needs a script's outputs before it has
 run cannot be planned. When the state bucket does not exist yet, nothing is
 deployed, so `plan` plans against empty local state under `.build/<env>/`.
+Stages that do not wait for each other are planned at once, four at a time
+as `up` runs them, each once the stages before it have handed on their
+outputs.
+
+**Kept.** An estimate of the whole environment (not of a few components) is
+saved to `.build/<env>/estimate.json` with when it was made and a digest of
+the environment file. `list` and the TUI show it without planning, and mark
+it once the file no longer matches. A plan that was stopped saves nothing.
 
 **Rules.** `costs.py` holds a rule for each billable resource type: an
 instance's type and its image's platform (the AMI's usage operation, the

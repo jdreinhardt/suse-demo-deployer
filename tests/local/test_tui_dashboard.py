@@ -360,3 +360,36 @@ async def test_a_question_left_open_ends_with_the_app(project, monkeypatch):
     await asyncio.wait_for(leave_the_question_open(), 30)
     assert await asyncio.to_thread(returned.wait, 10)
     assert project.states()["toy-net.vpc"] == "done"  # the no destroyed nothing
+
+
+async def test_estimate_fills_the_costs_tab_and_is_kept(project):
+    from textual.widgets import TabbedContent
+
+    from suse_demo import costs
+
+    project.env()
+    project.demo("trust", "-e", "t1", "-y")
+    app = dashboard()
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await until(pilot, lambda: screen.env is not None)
+        assert "No estimate yet" in shown_text(screen.query_one("#costs"))
+        screen.query_one("#estimate", Button).press()
+        await pilot.pause()
+        assert screen.query_one("#tabs", TabbedContent).active == "tab-costs"
+        await until(pilot, lambda: screen.running is None)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        shown = shown_text(screen.query_one("#costs"))
+        progress_hidden = not screen.query_one("#cost-progress").has_class("shown")
+    assert "Estimated just now" in shown and "total" in shown and "Actual charges will vary" in shown
+    assert progress_hidden
+    assert "toy-net.vpc" in log(screen) and "tofu plan" in log(screen)
+    assert (project.root / ".build" / "t1" / "estimate.json").exists()
+    assert costs.money(0) in shown
+
+    app = dashboard()  # a new visit shows the saved one at once
+    async with app.run_test(size=(160, 50)) as pilot:
+        screen = app.screen
+        await until(pilot, lambda: screen.env is not None)
+        assert "Estimated just now" in shown_text(screen.query_one("#costs"))

@@ -291,3 +291,18 @@ Confirm, TrustReview, EntryEditor {
     height: auto;
     margin: 0 0 1 0;
 }
+
+#cost-progress {
+    height: auto;
+    padding: 0 1;
+    display: none;
+}
+
+#cost-progress.shown {
+    display: block;
+}
+
+#cost-status {
+    width: 1fr;
+    padding-left: 2;
+}
