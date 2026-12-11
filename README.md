@@ -55,6 +55,13 @@ suse-demo sweep -e <name>    # lists anything still tagged for the environment
 
 `suse-demo sweep` without `-e` lists what is left for every file in
 `envs/`, a quick check that nothing is still running anywhere.
+`suse-demo sweep --orphans` finds what the files cannot: resources tagged
+`demo:env` in the accounts and regions your files use (`--region` adds
+others) for an environment no file names there, such as one whose file was
+deleted before `down`, or moved to another region. Each is shown with its
+other tags, since in a shared account an environment deployed from someone
+else's machine has no file here either. `--orphans --delete` asks about each
+environment before deleting its resources, and takes no `-y`.
 
 `down` touches only this environment; other environments in the same bucket
 are left alone. Prefer it while the state is intact.
@@ -308,6 +315,8 @@ suse-demo component check-permissions       compare the AWS calls each stage mad
               [--since WHEN] [--user NAME]
 suse-demo sweep [-e ENV]                    AWS resources still tagged for the env, or
               [--delete] [-y]               for each in envs/; --delete (with -e) removes them
+suse-demo sweep --orphans [--region R]      what is tagged for an env no file names any more
+              [--delete]                    --delete asks about each
 suse-demo ttl show [-e ENV]                 when environments expire, and who tears them down
 suse-demo ttl extend -e ENV DURATION        move an expiry later: 30m, 4h, 2d
 suse-demo ttl clear -e ENV                  remove an expiry

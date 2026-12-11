@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 from rich.console import Console, Group
 from rich.markup import escape
@@ -440,6 +441,165 @@ def sweep_all(r: Reporter, folder: Path) -> bool:
             f"[dim]'suse-demo down -e <name>' is the clean way while the state is there; 'suse-demo sweep -e <name> --delete' "
             f"deletes what is listed, after asking. Left: {escape(', '.join(found))}.[/dim]"
         )
+    return ok
+
+
+@dataclass
+class Orphan:
+    """Resources tagged demo:env=<name> where no environment file names <name>
+    for that account and region."""
+
+    name: str
+    account: str
+    region: str  # where its resources are; global when they are all IAM or Route 53
+    profile: str | None  # the profile it was found with, and is deleted with
+    resources: dict[str, dict[str, str]]  # ARN -> its tags
+
+    def common_tags(self) -> dict[str, str]:
+        """The tags every tagged resource of it shares, beside demo:*: often
+        an Owner or Project that says whose it is."""
+        tagged = [tags for tags in self.resources.values() if tags]
+        if not tagged:
+            return {}
+        common = {k: v for k, v in tagged[0].items() if not k.startswith("demo:")}
+        for tags in tagged[1:]:
+            common = {k: v for k, v in common.items() if tags.get(k) == v}
+        return common
+
+
+def find_orphans(r: Reporter, folder: Path, regions: list[str] | None = None) -> tuple[list[Orphan], dict[str, list[str]], bool]:
+    """Everything tagged demo:env in the accounts and regions the files in
+    folder use (and regions), whose environment no file names there. Returns
+    the orphans, where it looked (account -> regions), and False when a file
+    did not load or an account could not be asked, so the look is partial."""
+    ok = True
+    places: dict[tuple[str | None, str], set[str]] = {}
+    for file in sorted(folder.glob("*.yaml")):
+        try:
+            env = load_environment(file, check=False)
+        except DemoError as exc:
+            r.err.print(
+                f"[yellow]![/yellow] {escape(file.name)} does not load, so what it names may be listed: {escape(str(exc).splitlines()[0])}",
+                highlight=False,
+            )
+            ok = False
+            continue
+        places.setdefault((env.aws.get("profile"), env.region), set()).add(env.name)
+    for region in regions or []:
+        for profile in {profile for profile, _ in places} or {None}:
+            places.setdefault((profile, region), set())
+    sessions: dict[tuple[str | None, str], tuple[boto3.Session, str]] = {}
+    for profile, region in places:
+        try:
+            sess = aws.boto_session(profile, region, "sweep")  # a profile that does not exist fails here
+            sessions[(profile, region)] = (sess, sess.client("sts").get_caller_identity()["Account"])
+        except (ClientError, BotoCoreError) as exc:
+            r.err.print(
+                f"[yellow]![/yellow] {escape(profile or 'default credentials')}: could not ask AWS ({escape(type(exc).__name__)}: {escape(str(exc))})",
+                highlight=False,
+            )
+            ok = False
+    known = {(account, region, name) for (profile, region), (_, account) in sessions.items() for name in places[(profile, region)]}
+    known_anywhere = {(account, name) for account, _, name in known}
+    orphans: dict[tuple[str, str, str], Orphan] = {}
+    global_left: dict[tuple[str, str], Orphan] = {}
+    looked: dict[str, list[str]] = {}
+    for (profile, region), (sess, account) in sessions.items():
+        if region in looked.get(account, []):
+            continue
+        looked.setdefault(account, []).append(region)
+        try:
+            found = aws.tagged_by_env(sess, region)
+            first_here = len(looked[account]) == 1
+            globals_found = (found if region == "us-east-1" else aws.tagged_by_env(sess, "us-east-1")) if first_here else {}
+            for name, arns in found.items():
+                regional = {arn: tags for arn, tags in arns.items() if arn.split(":")[2] not in aws.GLOBAL_SERVICES}
+                if not regional or (account, region, name) in known:
+                    continue
+                live = aws.without_gone(sess, list(regional)) + aws.ttl_schedule(sess, name)
+                if live:
+                    orphans[(account, region, name)] = Orphan(name, account, region, profile, {arn: regional.get(arn, {}) for arn in live})
+            for name, arns in globals_found.items():
+                global_only = {arn: tags for arn, tags in arns.items() if arn.split(":")[2] in aws.GLOBAL_SERVICES}
+                if global_only and (account, name) not in known_anywhere:
+                    global_left[(account, name)] = Orphan(name, account, "global", profile, global_only)
+        except (ClientError, BotoCoreError) as exc:
+            r.err.print(
+                f"[yellow]![/yellow] {escape(account)} {escape(region)}: could not list tagged resources ({escape(type(exc).__name__)}: {escape(str(exc))})",
+                highlight=False,
+            )
+            ok = False
+    # An orphan's IAM roles and Route 53 zones go with its regional resources
+    # when there is one place they can belong to.
+    for (account, name), left in global_left.items():
+        homes = [o for (acct, _, n), o in orphans.items() if acct == account and n == name]
+        if len(homes) == 1:
+            homes[0].resources.update(left.resources)
+        else:
+            orphans[(account, "global", name)] = left
+    return sorted(orphans.values(), key=lambda o: (o.account, o.name, o.region)), looked, ok
+
+
+def sweep_orphans(r: Reporter, folder: Path, regions: list[str] | None = None, delete: bool = False) -> bool:
+    """sweep --orphans: lists, and with delete deletes after asking about each,
+    what is tagged for an environment no file in folder names. False when the
+    look was partial, a delete was declined, or something was not deleted."""
+    orphans, looked, ok = find_orphans(r, folder, regions)
+    if not looked:
+        if ok:
+            r.out.print(f"No environment files in {escape(str(folder))}/ to say which accounts and regions to look in; --region adds one.")
+        return ok
+    where = "; ".join(f"account {account}: {', '.join(sorted(rs))}" for account, rs in sorted(looked.items()))
+    if not orphans:
+        r.out.print(
+            f"[green]No orphans: everything tagged demo:env in {escape(where)} belongs to a file in {escape(str(folder))}/.[/green]"
+        )
+        return ok
+    r.out.print(
+        f"Tagged for an environment no file in {escape(str(folder))}/ names in that account and region ({escape(where)}). "
+        "One deployed from another machine has no file here either: check the tags before deleting.\n"
+    )
+    for orphan in orphans:
+        kinds = Counter(sweep_mod.parse(arn).kind or "?" for arn in orphan.resources)
+        r.out.print(
+            f"[bold]{escape(orphan.name)}[/bold] in account {escape(orphan.account)}, {escape(orphan.region)}: "
+            f"{len(orphan.resources)} resources ({escape(', '.join(f'{n} {k}' for k, n in kinds.most_common()))})",
+            highlight=False,
+        )
+        if tags := orphan.common_tags():
+            r.out.print(f"  [dim]tags: {escape(', '.join(f'{k}={v}' for k, v in sorted(tags.items())))}[/dim]", highlight=False)
+        for arn in sorted(orphan.resources):
+            r.out.print(f"  {arn}", highlight=False, markup=False)
+    if not delete:
+        r.out.print("[dim]'suse-demo sweep --orphans --delete' deletes them, asking about each environment.[/dim]")
+        return ok
+    for orphan in orphans:
+        resources = [sweep_mod.parse(arn) for arn in orphan.resources]
+        targets = [x for x in resources if sweep_mod.supported(x)]
+        unsupported = [x for x in resources if not sweep_mod.supported(x)]
+        r.out.print()
+        if unsupported:
+            ok = False
+            r.out.print(
+                f"[yellow]{escape(orphan.name)}: not deleted by sweep (remove by hand): "
+                f"{escape(', '.join(sorted({x.service + '/' + x.kind for x in unsupported})))}[/yellow]"
+            )
+        if not targets:
+            continue
+        question = (
+            f"Delete these {len(targets)} resources tagged demo:env={orphan.name} from account {orphan.account} ({orphan.region})? "
+            "No file here names it, so make sure nobody else is using it. This cannot be undone."
+        )
+        if not r.confirm(question):
+            ok = False
+            continue
+        region = "us-east-1" if orphan.region == "global" else orphan.region
+        sweeper = sweep_mod.Sweeper(aws.boto_session(orphan.profile, region, orphan.name), lambda line: r.out.print(line, highlight=False))
+        sweeper.run(targets)
+        r.out.print(f"{escape(orphan.name)}: deleted {len(sweeper.deleted)} of {len(targets)}.", highlight=False)
+        for resource, message in sweeper.failed:
+            ok = False
+            r.out.print(f"  [red]{escape(resource.label)}: {escape(message)}[/red]", highlight=False)
     return ok
 
 

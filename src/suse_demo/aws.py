@@ -310,9 +310,12 @@ def tagged_resources(env: Environment) -> list[str]:
             arns.extend(a for a in _tagged_arns(sess, env.name, "us-east-1") if a.split(":")[2] in GLOBAL_SERVICES)
         except (ClientError, BotoCoreError):
             pass  # an account that blocks us-east-1: the regional list still stands
+    return without_gone(sess, arns) + ttl_schedule(sess, env.name)
 
-    # The tagging API keeps listing deleted resources for up to an hour. Drop
-    # the EC2 ones EC2 confirms are gone; anything it cannot confirm stays.
+
+def without_gone(sess: boto3.Session, arns: list[str]) -> list[str]:
+    """arns, less the EC2 ones EC2 confirms are gone: the tagging API keeps
+    listing deleted resources for up to an hour. Anything it cannot confirm stays."""
     ec2 = sess.client("ec2")
     by_kind: dict[str, list[str]] = {}
     for arn in arns:
@@ -323,10 +326,25 @@ def tagged_resources(env: Environment) -> list[str]:
         live = live_ec2_ids(ec2, kind, ids)
         if live is not None:
             gone.update(i for i in ids if i not in live)
-    found = [a for a in arns if not ((parsed := _ec2_type_and_id(a)) and parsed[1] in gone)]
-    # A TTL's schedule cannot be tagged, so it is found by its name (ttl_aws.py).
+    return [a for a in arns if not ((parsed := _ec2_type_and_id(a)) and parsed[1] in gone)]
+
+
+def ttl_schedule(sess: boto3.Session, name: str) -> list[str]:
+    """The environment's TTL schedule, which cannot be tagged, found by its
+    name (ttl_aws.py): its ARN, or nothing."""
     try:
-        found.append(sess.client("scheduler").get_schedule(Name=f"{env.name}-ttl", GroupName="default")["Arn"])
+        return [sess.client("scheduler").get_schedule(Name=f"{name}-ttl", GroupName="default")["Arn"]]
     except (ClientError, BotoCoreError):
-        pass  # none, or no permission to look: what is tagged still stands
+        return []  # none, or no permission to look: what is tagged still stands
+
+
+def tagged_by_env(sess: boto3.Session, region: str) -> dict[str, dict[str, dict[str, str]]]:
+    """Everything in region tagged demo:env, whatever its value: for each
+    environment name, each ARN with its tags. sweep --orphans reads this."""
+    tagging = sess.client("resourcegroupstaggingapi", region_name=region)
+    found: dict[str, dict[str, dict[str, str]]] = {}
+    for page in tagging.get_paginator("get_resources").paginate(TagFilters=[{"Key": "demo:env"}]):
+        for mapping in page["ResourceTagMappingList"]:
+            tags = {tag["Key"]: tag["Value"] for tag in mapping.get("Tags") or []}
+            found.setdefault(tags.get("demo:env", ""), {})[mapping["ResourceARN"]] = tags
     return found

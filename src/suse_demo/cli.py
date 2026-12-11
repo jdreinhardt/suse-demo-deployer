@@ -380,15 +380,28 @@ def outputs(env_name: str, components: tuple[str, ...], show_all: bool, as_json:
     help="Environment: a name in envs/ or a path to a YAML file. Without it, every file in envs/",
     shell_complete=_complete_env,
 )
-@click.option("--delete", is_flag=True, help="Delete what is found (asks first); needs -e")
-@click.option("-y", "--yes", is_flag=True, help="With --delete: do not ask for confirmation")
-def sweep(env_name: str | None, delete: bool, yes: bool) -> None:
+@click.option("--orphans", is_flag=True, help="List what is tagged for an environment no file in envs/ names")
+@click.option("--region", "regions", multiple=True, metavar="REGION", help="With --orphans: also look in this region (repeatable)")
+@click.option("--delete", is_flag=True, help="Delete what is found (asks first); needs -e or --orphans")
+@click.option("-y", "--yes", is_flag=True, help="With -e and --delete: do not ask for confirmation")
+def sweep(env_name: str | None, orphans: bool, regions: tuple[str, ...], delete: bool, yes: bool) -> None:
     """List AWS resources still tagged demo:env=<name>; --delete removes them.
 
-    Without -e, lists what is left for every environment file in envs/."""
+    Without -e, lists what is left for every environment file in envs/.
+    --orphans finds what is left for environments with no file any more."""
+    if regions and not orphans:
+        raise click.UsageError("--region goes with --orphans; an environment's region comes from its file.")
+    if orphans:
+        if env_name:
+            raise click.UsageError("--orphans looks for environments without a file, so it takes no -e.")
+        if yes:
+            raise click.UsageError("--orphans --delete asks about each environment; -y is not taken, since no file says whose it is.")
+        if not operations.sweep_orphans(REPORT, Path("envs"), list(regions), delete=delete):
+            sys.exit(1)
+        return
     if env_name is None:
         if delete:
-            raise click.UsageError("--delete needs -e ENV: sweep deletes one environment's resources at a time.")
+            raise click.UsageError("--delete needs -e ENV (or --orphans): sweep deletes one environment's resources at a time.")
         if not operations.sweep_all(REPORT, Path("envs")):
             sys.exit(1)
         return

@@ -388,3 +388,95 @@ def test_a_file_that_does_not_load_is_named_and_the_rest_still_looked_at(env_fil
     (env_file.root / "envs" / "broken.yaml").write_text("name: [\n")
     result = env_file.demo("sweep", expect=1)
     assert "broken.yaml does not load" in result.output and "Nothing tagged demo:env=t1" in result.output
+
+
+# --- Orphans: tagged for an environment no file names --------------------------------
+
+
+def test_orphans_are_what_no_file_names(env_file):
+    network("gone")
+    network("t1")
+    out = env_file.demo("sweep", "--orphans").output
+    assert f"gone in account {ACCOUNT}, {REGION}: 10 resources" in out
+    assert "t1 in account" not in out
+    assert "'suse-demo sweep --orphans --delete' deletes them" in out
+
+
+def test_no_orphans_says_where_it_looked(env_file):
+    network("t1")
+    out = env_file.demo("sweep", "--orphans").output
+    assert f"No orphans: everything tagged demo:env in account {ACCOUNT}: {REGION} belongs to a file in envs/." in out
+
+
+def test_an_orphan_shows_the_tags_that_say_whose_it_is(env_file):
+    ec2().create_vpc(
+        CidrBlock="10.0.0.0/16",
+        TagSpecifications=[{"ResourceType": "vpc", "Tags": [{"Key": "demo:env", "Value": "bobs"}, {"Key": "Owner", "Value": "bob"}]}],
+    )
+    out = env_file.demo("sweep", "--orphans").output
+    assert "bobs in account" in out and "tags: Owner=bob" in out
+
+
+def test_an_environment_left_in_a_region_its_file_no_longer_names_is_an_orphan(env_file):
+    west = boto3.client("ec2", region_name="us-west-2")
+    vpc = west.create_vpc(CidrBlock="10.0.0.0/16", TagSpecifications=tags("vpc"))["Vpc"]["VpcId"]
+    assert "No orphans" in env_file.demo("sweep", "--orphans").output  # not looked at: no file uses us-west-2
+    out = env_file.demo("sweep", "--orphans", "--region", "us-west-2").output
+    assert f"t1 in account {ACCOUNT}, us-west-2: 1 resources (1 vpc)" in out and vpc in out
+
+
+def test_deleting_orphans_asks_about_each_and_leaves_the_rest(env_file):
+    gone, other, mine = network("gone"), network("other"), network("t1")
+    result = env_file.demo("sweep", "--orphans", "--delete", stdin="y\nn\n", expect=1)  # yes to gone, no to other
+    assert "Delete these 10 resources tagged demo:env=gone" in result.output and "gone: deleted 10 of 10." in result.output
+    vpcs = {v["VpcId"] for v in ec2().describe_vpcs()["Vpcs"]}
+    assert gone["vpc"] not in vpcs and {other["vpc"], mine["vpc"]} <= vpcs
+
+
+def test_orphans_take_neither_an_env_nor_yes(env_file):
+    assert "takes no -e" in env_file.demo("sweep", "--orphans", "-e", "t1", expect=2).output
+    assert "-y is not taken" in env_file.demo("sweep", "--orphans", "--delete", "-y", expect=2).output
+    assert "--region goes with --orphans" in env_file.demo("sweep", "--region", "us-west-2", expect=2).output
+
+
+class TaggedEverywhere:
+    """The tagging API in us-east-1 as AWS has it, listing IAM roles and
+    Route 53 zones by their tags, which moto's does not."""
+
+    def __init__(self, mappings: dict[str, dict[str, str]]):
+        self.mappings = mappings
+
+    def get_paginator(self, name):
+        return self
+
+    def paginate(self, **kwargs):
+        rows = [{"ResourceARN": arn, "Tags": [{"Key": k, "Value": v} for k, v in tags.items()]} for arn, tags in self.mappings.items()]
+        yield {"ResourceTagMappingList": rows}
+
+
+def test_an_orphan_s_roles_and_zones_join_its_resources(env_file, clients):
+    network("gone")
+    role = f"arn:aws:iam::{ACCOUNT}:role/gone-ttl-teardown"
+    mine = f"arn:aws:iam::{ACCOUNT}:role/t1-ttl-teardown"
+    zone = "arn:aws:route53:::hostedzone/Z0LEFT"
+    clients.add(
+        "resourcegroupstaggingapi",
+        TaggedEverywhere({role: {"demo:env": "gone"}, mine: {"demo:env": "t1"}, zone: {"demo:env": "elsewhere", "Owner": "bob"}}),
+        "us-east-1",
+    )
+    out = env_file.demo("sweep", "--orphans").output
+    assert f"gone in account {ACCOUNT}, {REGION}: 11 resources" in out and role in out  # with its VPC and the rest
+    assert f"elsewhere in account {ACCOUNT}, global: 1 resources (1 hostedzone)" in out and "tags: Owner=bob" in out
+    assert mine not in out  # t1 has a file
+
+
+def test_an_account_that_cannot_be_asked_is_named_and_the_rest_looked_at(env_file):
+    env_file.env(
+        {"app": {"src": "app"}},
+        name="t2",
+        aws={"region": REGION, "keypair": "k", "private_key": "~/.ssh/k.pem", "profile": "no-such-profile"},
+    )
+    network("gone")
+    result = env_file.demo("sweep", "--orphans", expect=1)
+    assert "no-such-profile: could not ask AWS (ProfileNotFound" in result.output
+    assert "gone in account" in result.output
